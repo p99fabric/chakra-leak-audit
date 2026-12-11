@@ -34,6 +34,46 @@
   "framework": "megatron",
   "seconds": 4.6
  },
+ "h3_01": {
+  "events": 1336,
+  "framework": "megatron-pipeline",
+  "seconds": 3.9
+ },
+ "h3_02": {
+  "events": 1232,
+  "framework": "megatron-pipeline",
+  "seconds": 3.8
+ },
+ "h3_03": {
+  "events": 832,
+  "framework": "megatron-pipeline",
+  "seconds": 3.5
+ },
+ "h3_04": {
+  "events": 1656,
+  "framework": "megatron-pipeline",
+  "seconds": 4.1
+ },
+ "h3_05": {
+  "events": 656,
+  "framework": "megatron-pipeline",
+  "seconds": 3.9
+ },
+ "h3_06": {
+  "events": 1976,
+  "framework": "megatron-pipeline",
+  "seconds": 4.1
+ },
+ "h3_07": {
+  "events": 832,
+  "framework": "megatron-pipeline",
+  "seconds": 3.5
+ },
+ "h3_08": {
+  "events": 1464,
+  "framework": "megatron-pipeline",
+  "seconds": 4.2
+ },
  "ho_01": {
   "events": 3896,
   "framework": "megatron",
@@ -121,12 +161,22 @@
   "microbatches": 4,
   "seconds": 4.7
  },
+ "llama2_13b_tp4_pp2_last": {
+  "events": 828,
+  "framework": "megatron-pipeline",
+  "seconds": 4.1
+ },
  "llama2_13b_tp8": {
   "events": 1628,
   "events_per_microbatch": 407,
   "framework": "megatron",
   "microbatches": 4,
   "seconds": 4.6
+ },
+ "llama2_70b_tp4_pp4_mid": {
+  "events": 1224,
+  "framework": "megatron-pipeline",
+  "seconds": 4.1
  },
  "llama2_70b_tp8": {
   "events": 3228,
@@ -156,6 +206,11 @@
   "microbatches": 2,
   "seconds": 4.2
  },
+ "llama2_7b_tp4_pp2_first": {
+  "events": 656,
+  "framework": "megatron-pipeline",
+  "seconds": 4.9
+ },
  "llama2_7b_tp8": {
   "events": 1308,
   "events_per_microbatch": 327,
@@ -163,12 +218,22 @@
   "microbatches": 4,
   "seconds": 4.2
  },
+ "llama3_8b_tp2_pp4_last": {
+  "events": 696,
+  "framework": "megatron-pipeline",
+  "seconds": 3.5
+ },
  "llama3_8b_tp4": {
   "events": 1308,
   "events_per_microbatch": 327,
   "framework": "megatron",
   "microbatches": 4,
   "seconds": 4.3
+ },
+ "qwen7b_tp4_pp2_first": {
+  "events": 576,
+  "framework": "megatron-pipeline",
+  "seconds": 3.8
  },
  "titan_llama3_8b_w16": {
   "events": 104,

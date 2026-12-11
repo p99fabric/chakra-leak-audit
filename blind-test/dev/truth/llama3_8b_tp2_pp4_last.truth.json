@@ -1,0 +1,32 @@
+{
+ "id": "llama3_8b_tp2_pp4_last",
+ "tier": "F+composed",
+ "framework": "megatron-core 0.20.0 (dry run) + composed 1F1B p2p",
+ "model": {
+  "name": "Llama-3 8B",
+  "layers": 32,
+  "hidden": 4096,
+  "seq": 8192,
+  "micro_batch": 1,
+  "vocab": 128256,
+  "ffn": 14336,
+  "heads": 32,
+  "kv_heads": 8,
+  "experts": 0,
+  "gated_mlp": true,
+  "dtype_bytes": 2,
+  "layers_per_stage": 8
+ },
+ "layout": {
+  "tp": 2,
+  "pp": 4,
+  "dp": 2,
+  "sequence_parallel": true,
+  "fsdp": false,
+  "microbatches": 8,
+  "world": 16,
+  "stage": 3,
+  "stage_role": "last"
+ },
+ "run_notes": "tensor/sequence-parallel collectives: real megatron-core 0.20.0 dry run of one stage; SEND/RECV events composed in 1F1B order (see make_pipeline.py); no data-parallel traffic, dp=2 is truth only"
+}
