@@ -31,6 +31,11 @@ def main(d):
         if fsdp_truth:                                   # tensor parallelism and hidden size are not read from an FSDP trace; micro-batches = forward passes
             got["microbatches"] = L.get("forward_passes", {}).get("value")
             got["tp"] = 1 if "fsdp2" in r["family"] else got["tp"]
+        if t["model"].get("layers_per_stage"):
+            want["layers_per_stage"] = t["model"]["layers_per_stage"]
+            got["layers_per_stage"] = f.get("layers_per_stage", {}).get("value")
+            want["stage_role"] = t["layout"]["stage_role"]
+            got["stage_role"] = L.get("stage_role", {}).get("value")
         status = {k: ("not answered" if got[k] is None else "right" if got[k] == want[k] else "WRONG") for k in want}
         if fsdp_truth and "fsdp2" not in r["family"]:
             status["family"] = "WRONG"

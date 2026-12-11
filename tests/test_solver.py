@@ -44,5 +44,40 @@ class T(unittest.TestCase):
         self.assertTrue(r["unsupported"])
 
 
+def pipeline_stage(n, F, tokens, g, M, role, pp, r=0):
+    """One stage of a 1F1B pipeline: the stage's own collectives plus send/receive."""
+    first, last = role == "first", role == "last"
+    fwd = ([("REDUCESCATTER", F, g)] if first else []) + [("ALLGATHER", F // g, g), ("REDUCESCATTER", F, g)] * (2 * n) + ([("ALLGATHER", F // g, g), ("ALLREDUCE", tokens * 4, g), ("ALLREDUCE", tokens * 8, g)] if last else [])
+    bwd = ([("ALLGATHER", F // g, g), ("REDUCESCATTER", F, g)] if last else []) + [("ALLGATHER", F // g, g), ("ALLGATHER", F // g, g), ("REDUCESCATTER", F, g)] * (2 * n) + ([("ALLGATHER", F // g, g)] if first else [])
+    extra = [("ALLGATHER", F // g, g), ("REDUCESCATTER", F, g)] * (2 * r)
+    ev = []
+    for _ in range(M):
+        if not first: ev.append(("RECV", F // g, 0))
+        ev += fwd
+        if not last: ev.append(("SEND", F // g, 0))
+        if not last: ev.append(("RECV", F // g, 0))
+        ev += extra + bwd
+        if not first: ev.append(("SEND", F // g, 0))
+    return Trace(ev, source="synthetic", pp=pp)
+
+
+class Pipeline(unittest.TestCase):
+    def test_roles_and_layers(self):
+        F, tok, g = 4096 * 1024 * 2, 4096, 4
+        for role in ("first", "middle", "last"):
+            for r in (0, 3):
+                r_ = solver.solve(pipeline_stage(10, F, tok, g, 6, role, 4, r), models=[])
+                self.assertEqual(r_["layout"]["stage_role"]["value"], role)
+                self.assertEqual(r_["fields"]["layers_per_stage"]["value"], 10, (role, r))
+                self.assertEqual(r_["layout"]["microbatches"]["value"], 6)
+                self.assertEqual(r_["layout"]["recompute_layers"]["value"], r)
+                self.assertEqual(r_["fields"]["layers"]["value"], 40)
+
+    def test_without_pp_layers_are_ambiguous(self):
+        r_ = solver.solve(pipeline_stage(10, 4096 * 1024 * 2, 4096, 4, 6, "middle", None), models=[])
+        self.assertEqual(r_["fields"]["layers"]["status"], "ambiguous")
+        self.assertEqual(r_["fields"]["layers_per_stage"]["value"], 10)
+
+
 if __name__ == "__main__":
     unittest.main()

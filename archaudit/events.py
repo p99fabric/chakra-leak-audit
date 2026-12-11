@@ -21,6 +21,7 @@ class Trace:
     source: str = ""
     shapes: dict = field(default_factory=dict)     # e.g. {"embedding": [rows, cols]} when the file carries op input shapes
     notes: list = field(default_factory=list)
+    pp: int = None                                 # pipeline-parallel size, when the caller knows it (a process-group table or the user); not read from collectives
 
 
 def norm_kind(k):
@@ -43,7 +44,10 @@ def from_json(path):
             out.append((norm_kind(e["kind"]), int(e["bytes"]), int(e.get("group_size", e.get("group", 0)) or 0)))
         else:
             out.append((norm_kind(e[0]), int(e[1]), int(e[2]) if len(e) > 2 else 0))
-    return Trace(out, world, rank, src or os.path.basename(path))
+    tr = Trace(out, world, rank, src or os.path.basename(path))
+    if isinstance(d, dict) and d.get("assumed_pp"):
+        tr.pp = int(d["assumed_pp"])
+    return tr
 
 
 def _embedding_shape(path):

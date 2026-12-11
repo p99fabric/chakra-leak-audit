@@ -234,6 +234,118 @@ def _solve_tpsp(tr, res, models=()):
     res["_tp"] = {"g": g, "F": F, "tokens": best_t, "hid": hid, "L": L, "moe": moe, "M": M}
 
 
+# ---------------------------------------------------------------- pipeline parallelism (one rank of one stage)
+
+def _solve_pipeline(tr, res, models):
+    """A rank of one pipeline stage: tensor/sequence-parallel collectives for its own layers plus SEND/RECV of one activation-sized message each way per micro-batch.
+    Per micro-batch (no recomputation) a stage of n layers issues all-gathers 6n (+1 first stage, +2 last stage) and reduce-scatters 4n (+1 first, +1 last); recomputing r layers adds
+    2r of each. So (all-gathers - reduce-scatters) per micro-batch = 2n + [last stage] (+1 when the embedding is all-reduced), which gives n whatever r is."""
+    ev = tr.events
+    tpev = [e for e in ev if e[0] not in ("SEND", "RECV")]
+    p2p = [e for e in ev if e[0] in ("SEND", "RECV")]
+    if any(k == A2A for k, _, _ in tpev):
+        res["unsupported"].append("pipeline parallelism together with expert all-to-alls is not analysed")
+        return
+    pair_by_g = Counter()
+    for (k1, b1, g1), (k2, b2, g2) in zip(tpev, tpev[1:]):
+        if k1 == AG and k2 == RS and g1 == g2 and g1 > 1 and b2 == b1 * g1:
+            pair_by_g[g1] += 1
+    if not pair_by_g:
+        res["unsupported"].append("send/receive events present, but no tensor-parallel/sequence-parallel pairs: a pipeline trace of another kind is not analysed")
+        return
+    g = pair_by_g.most_common(1)[0][0]
+    tp_ev = [e for e in tpev if e[2] == g]
+    rs_sizes = Counter(b for k, b, gg in tp_ev if k == RS)
+    ag_sizes = Counter(b for k, b, gg in tp_ev if k == AG)
+    F = sorted(b for b in rs_sizes if b % g == 0 and b // g in ag_sizes)[0]
+    res["layout"]["tp"] = _f(g, "exact", f"{pair_by_g[g]} adjacent all-gather/reduce-scatter pairs in a group of {g}")
+    res["layout"]["pipeline"] = _f(True, "exact", f"{len(p2p)} send/receive events")
+    sizes = Counter(b for k, b, gg in p2p)
+    if set(sizes) == {F // g}:
+        res["notes"].append(f"every send/receive carries {F // g} bytes = activation buffer / tp: one sequence-parallel activation per message")
+    else:
+        res["notes"].append("send/receive sizes " + ", ".join(f"{b} B x{n}" for b, n in sizes.most_common(3)) + f" do not all equal the activation shard {F // g} B")
+    # tokens: only the last stage issues the loss all-reduces
+    ar = Counter(b for k, b, gg in ev if k == AR and gg == g)
+    tokens = None
+    pair_ok = sorted(x for x in ar if 2 * x in ar and F % (x // 4) == 0 and x % 4 == 0 and x // 4 >= 128) if ar else []
+    if pair_ok:
+        tokens = pair_ok[0] // 4
+    is_last = tokens is not None
+    first_ev = ev[0]
+    is_first = first_ev[0] != "RECV"
+    emb_ar = is_first and first_ev[0] == AR and first_ev[1] == F
+    role = "first" if is_first else ("last" if is_last else "middle")
+    res["layout"]["stage_role"] = _f(role, "derived", ("the loss all-reduces (tokens x 4 B and tokens x 8 B) are here" if is_last else "") + (" the first event is a collective, not a receive" if is_first else "") or "it receives before it computes and issues no loss all-reduce")
+    if is_first and is_last:
+        res["unsupported"].append("both the first and the last stage (pipeline size 1 with point-to-point events?): not analysed")
+        return
+    n_p2p = len(p2p)
+    M = n_p2p // (4 if role == "middle" else 2) if n_p2p % (4 if role == "middle" else 2) == 0 else None
+    if M:
+        res["layout"]["microbatches"] = _f(M, "derived", f"{n_p2p} send/receive events = {'4' if role == 'middle' else '2'} per micro-batch for a {role} stage (an activation and a gradient each way it has a neighbour)")
+    ag_tot = sum(1 for k, b, gg in tp_ev if k == AG and b == F // g)
+    rs_tot = sum(1 for k, b, gg in tp_ev if k == RS and b == F)
+    n = r = None
+    if M and ag_tot % M == 0 and rs_tot % M == 0:
+        a_, b_ = ag_tot // M, rs_tot // M
+        d = a_ - b_ - (1 if is_last else 0) - (1 if emb_ar else 0)
+        if d >= 0 and d % 2 == 0:
+            n = d // 2
+            b_role = (1 if (is_first and not emb_ar) else 0) + (1 if is_last else 0)
+            r2 = b_ - 4 * n - b_role
+            if r2 >= 0 and r2 % 2 == 0:
+                r = r2 // 2
+            res["fields"]["layers_per_stage"] = _f(n, "exact", f"per micro-batch {a_} all-gathers and {b_} reduce-scatters on a {role} stage: (all-gathers - reduce-scatters) = 2 x layers" + (" + 1 (last stage)" if is_last else "") + (" + 1 (embedding all-reduced)" if emb_ar else ""))
+            if r is not None:
+                res["layout"]["recompute_layers"] = _f(r, "derived" if r else "exact", f"reduce-scatters per micro-batch {b_} = 4 x {n} + {b_role} + 2 x recomputed layers")
+    pp = tr.pp
+    if n and pp:
+        res["fields"]["layers"] = _f(n * pp, "derived", f"{n} layers on this stage x pipeline size {pp} (pipeline size supplied by the caller: the collectives do not carry it)")
+    elif n:
+        res["fields"]["layers"] = _f(None, "ambiguous", f"this stage holds {n} layers; the total is {n} x the pipeline size, which one rank's collectives do not carry (pass it, or read it from the process-group table)")
+    L = n * pp if (n and pp) else None
+    # hidden size
+    emb = tr.shapes.get("embedding")
+    hid = {}
+    if tokens is not None:
+        for dt in (2, 4):
+            if F % (tokens * dt) == 0 and (F // (tokens * dt)) % g == 0 and 128 <= F // (tokens * dt) <= 1 << 17:
+                hid[dt] = F // (tokens * dt)
+        res["fields"]["tokens_per_microbatch"] = _f(tokens, "exact", "loss all-reduces of tokens x 4 B and tokens x 8 B on the last stage")
+    res["fields"]["activation_buffer_bytes"] = _f(F, "exact", "the reduce-scatter input of the attention side")
+    def supported(h):
+        return [m["name"] for m in models if m.get("hidden") == h and m.get("kind") == "dense" and (not L or m.get("layers") == L) and (not n or m.get("layers", 0) % n == 0) and h % g == 0]
+    if emb and (tokens is None or any(h == emb[1] for h in hid.values())):
+        hv = emb[1]
+        dts = [dt for dt, h in hid.items() if h == hv] if hid else [dt for dt in (2, 4) if F % (hv * dt) == 0]
+        dt = dts[0] if len(dts) == 1 else None
+        res["fields"]["hidden"] = _f(hv, "exact", f"the embedding weight in the file has shape {emb}: its second dimension is the hidden size")
+        if dt:
+            res["fields"]["dtype_bytes"] = _f(dt, "exact", "hidden size read from the embedding weight shape")
+            res["fields"]["tokens_per_microbatch"] = res["fields"].get("tokens_per_microbatch") or _f(F // (hv * dt), "derived", f"activation buffer {F} B / (hidden {hv} x {dt} B)")
+        hid = {dt: hv} if dt else hid
+    elif tokens is not None:
+        sup = {dt: supported(h) for dt, h in hid.items()}
+        live = [dt for dt in hid if sup[dt]]
+        if len(hid) == 1 or len(live) == 1:
+            dt = next(iter(hid)) if len(hid) == 1 else live[0]
+            res["fields"]["hidden"] = _f(hid[dt], "derived", f"activation buffer {F} B = tokens {tokens} x hidden x {dt} B; " + ("only one element size gives a whole hidden size" if len(hid) == 1 else f"only the {dt}-byte reading matches a catalog model"))
+            res["fields"]["dtype_bytes"] = _f(dt, "derived", "see hidden")
+            hid = {dt: hid[dt]}
+        else:
+            res["fields"]["hidden"] = _f(None, "ambiguous", f"hidden x bytes per element = {F // tokens}; " + ", ".join(f"{h} with {dt}-byte activations" for dt, h in sorted(hid.items())) + " fit, and the catalog cannot settle it", values=[{"hidden": h, "dtype_bytes": dt} for dt, h in sorted(hid.items())])
+    else:
+        # no loss on this stage: tokens x hidden x bytes = F is one equation in three unknowns
+        ch = sorted({m["hidden"] for m in models if m.get("kind") == "dense" and m.get("hidden") and m["hidden"] % g == 0 and (not L or m.get("layers") == L) and (not n or m["layers"] % n == 0) and any(F % (m["hidden"] * dt) == 0 and F // (m["hidden"] * dt) >= 128 for dt in (2, 4))})
+        res["fields"]["hidden"] = _f(ch[0] if len(ch) == 1 else None, "derived" if len(ch) == 1 else "ambiguous",
+                                      "this stage issues no loss all-reduce, so the token count is not in its trace: the activation buffer " + f"{F} B = tokens x hidden x bytes per element has several solutions. " +
+                                      (f"Only catalog hidden size {ch[0]} fits the layer count." if len(ch) == 1 else f"Hidden sizes of catalog models that fit the layer count: {ch}" if ch else "No catalog model fits."), values=None if len(ch) == 1 else ch)
+        res["fields"]["hidden_x_tokens_x_dtype_bytes"] = _f(F, "exact", "activation buffer")
+        hid = {2: ch[0]} if len(ch) == 1 else {}
+    res["_tp"] = {"g": g, "F": F, "tokens": tokens, "hid": hid, "L": L, "n_stage": n, "moe": False, "M": M}
+
+
 # ---------------------------------------------------------------- FSDP2
 
 def _fsdp_ratio_pairs(ev):
@@ -347,6 +459,10 @@ def _rank(tr, res, models):
                 checks["layers"] = m["layers"] == L
                 if not checks["layers"]:
                     ok = False
+            elif tp.get("n_stage"):
+                checks["layers_divisible_by_stage_size"] = m["layers"] % tp["n_stage"] == 0
+                if not checks["layers_divisible_by_stage_size"]:
+                    ok = False
             if tp["tokens"]:
                 hs = [h for h in tp["hid"].values()]
                 checks["hidden"] = m["hidden"] in hs
@@ -410,11 +526,12 @@ def solve(tr, models=None):
         return res
     kinds = Counter(k for k, _, _ in ev)
     res["event_counts"] = dict(kinds)
-    if any(k in ("SEND", "RECV") for k in kinds):
-        res["unsupported"].append("send/receive events present: pipeline parallelism is not analysed; the other findings may still hold for the tensor- and data-parallel part")
     ag_run = _longest_equal_ag_run(ev)
     pairs = _pairs_ag_rs(ev)
-    if ag_run >= 3 and pairs < 4:
+    if any(k in ("SEND", "RECV") for k in kinds):
+        res["family"].append("tensor_parallel_sequence_parallel+pipeline")
+        _solve_pipeline(tr, res, models)
+    elif ag_run >= 3 and pairs < 4:
         res["family"].append("fsdp2")
         _solve_fsdp(tr, res)
     elif pairs >= 4:
