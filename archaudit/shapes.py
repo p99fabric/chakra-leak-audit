@@ -21,21 +21,75 @@ def _shapes(raw):
     return v if isinstance(v, list) else None
 
 
+_KERNEL = re.compile(r"^(void |sm\d+|cudnn|triton_|nccl|cutlass|ampere_|volta_|hopper_|std::|at::native|Memcpy|Memset)")
+_CATS = (("communication", re.compile(r"^nccl", re.I)), ("attention", re.compile(r"fmha|flash|fused_attn|attn_fwd|attn_bwd|softmax", re.I)),
+         ("matrix multiply", re.compile(r"gemm|cutlass|xmma|cublas|gemv|splitk", re.I)), ("normalisation", re.compile(r"rmsnorm|layer_norm|layernorm", re.I)),
+         ("rotary / elementwise / optimizer", re.compile(r".")))
+
+
+def _union(iv):
+    iv.sort()
+    out, cs, ce = [], None, None
+    for a, b in iv:
+        if cs is None or a > ce:
+            if cs is not None:
+                out.append((cs, ce))
+            cs, ce = a, b
+        elif b > ce:
+            ce = b
+    if cs is not None:
+        out.append((cs, ce))
+    return out
+
+
+def _overlap(a, b):
+    i = j = 0
+    tot = 0
+    while i < len(a) and j < len(b):
+        lo, hi = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
+        if hi > lo:
+            tot += hi - lo
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return tot
+
+
 def scan(path):
     from .vendor import chakra_et as CE
     sh = collections.defaultdict(collections.Counter)
     kinds = collections.Counter()
     arch = collections.Counter()
     names_seen = 0
+    ivs = collections.defaultdict(list)
+    sums = collections.Counter()
+    flat = collections.Counter()
     for msg in CE.read_messages(path):
-        nm, inp = b"", None
+        nm, inp, st, du = b"", None, None, None
         for f, w, v in CE.fields(msg):
             if f == 2:
                 nm = v
             elif f == 8:
                 inp = v
+            elif f == 6:
+                st = v
+            elif f == 7:
+                du = v
         names_seen += 1
         n = nm.decode(errors="replace")
+        if _KERNEL.match(n) and isinstance(du, int) and du > 0:
+            for cat, rx in _CATS:
+                if rx.search(n):
+                    sums[cat] += du
+                    if isinstance(st, int):
+                        ivs[cat].append((st, st + du))
+                    break
+        if n in ("aten::zero_", "aten::fill_") and inp is not None:
+            for ff, ww, vv in CE.fields(inp):
+                if ff == 2:
+                    for m in re.finditer(r"\[(\d{8,})\]", vv.decode(errors="replace")):
+                        flat[int(m.group(1))] += 1
         m = re.search(r"(?:^|[^a-z])sm(\d{2,3})a?_", n)
         if m:
             arch[m.group(1)] += 1
@@ -49,7 +103,17 @@ def scan(path):
             for ff, ww, vv in CE.fields(inp):
                 if ff == 2:
                     sh[key][vv.decode(errors="replace")] += 1
-    return {"shapes": {k: dict(v) for k, v in sh.items()}, "kinds": dict(kinds), "sm": dict(arch), "nodes": names_seen}
+    timing = {"busy_sum_us": dict(sums)} if sums else None
+    if ivs:
+        un = {c: _union(v) for c, v in ivs.items()}
+        busy = {c: sum(b - a for a, b in u) for c, u in un.items()}
+        comp = _union([x for c, v in ivs.items() if c != "communication" for x in v])
+        comm = un.get("communication", [])
+        lo = min(a for v in ivs.values() for a, _ in v)
+        hi = max(b for v in ivs.values() for _, b in v)
+        timing.update({"span_us": hi - lo, "busy_us": busy, "compute_union_us": sum(b - a for a, b in comp), "comm_union_us": sum(b - a for a, b in comm),
+                  "comm_overlapped_with_compute_us": _overlap(comp, comm), "gpu_any_busy_us": sum(b - a for a, b in _union(comp + comm))})
+    return {"shapes": {k: dict(v) for k, v in sh.items()}, "kinds": dict(kinds), "sm": dict(arch), "nodes": names_seen, "timing": timing, "flat_buffers": dict(flat)}
 
 
 def _all(scan_, pat):
@@ -191,6 +255,17 @@ def derive(sc, tp, tokens=None, recompute_layers=0, layers=None, microbatches=No
         note("gpu_architecture", gen, f"kernel names carry sm{top}", "read")
     if sc["kinds"].get("torch_compile"):
         note("torch_compile", True, "TorchDynamo nodes in the file")
+    t = sc.get("timing")
+    if t:
+        R["timing"] = {"value": t, "how": "start time and duration of every GPU kernel in the file", "tier": "read"}
+    fb = sc.get("flat_buffers") or {}
+    if fb:
+        big = max(fb)
+        if experts and ffn and hidden and layers:
+            exp_buf = layers * (3 if act and act[0].startswith("gated") else 2) * hidden * ffn // tp
+            if exp_buf in fb:
+                note("expert_buffer_check", exp_buf, "a flat buffer in the file has exactly layers x (3 or 2) x hidden x ffn / tp elements: the expert parameters of one expert group, so experts, ffn width and layers are confirmed", "read")
+        note("flat_buffer_elements", big, "the largest flat buffer the job zeroes at the start of a step (the gradient or parameter buffer of one rank)", "read")
     # exact parameter count
     if hidden and R.get("attention_heads") and R.get("kv_heads") and ffn and layers:
         H, nq_, nkv_, d_ = hidden, R["attention_heads"]["value"], R["kv_heads"]["value"], R["head_dim"]["value"]

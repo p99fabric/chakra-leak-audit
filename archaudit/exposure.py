@@ -43,6 +43,7 @@ def scan_file(path, max_names=60):
                 hits[label] = hits.get(label, 0) + n
         if hits:
             found[cat] = hits
+    out["process_groups"] = s.get("process_groups") or []
     out["markers"] = found
     out["distinct_op_names"] = len(names)
     return out
@@ -89,7 +90,23 @@ def build(res, scan=None, shape=None):
                 add(label, "yes", S[k]["value"], S[k]["how"], S[k]["tier"])
         if g("parameters_blocks"):
             tot = g("parameters_blocks") + (g("parameters_embedding") or 0)
-            add("parameter count", "yes (to about 1%)", f"{tot / 1e9:.1f} billion with one embedding table; {(tot + (g('parameters_embedding') or 0)) / 1e9:.1f} billion if the output layer is untied", S["parameters_blocks"]["how"], "derived")
+            fbuf = g("flat_buffer_elements")
+            add("parameter count", "yes (about 10%; see the buffer check)", f"{tot / 1e9:.1f} billion with one embedding table; {(tot + (g('parameters_embedding') or 0)) / 1e9:.1f} billion if the output layer is untied", S["parameters_blocks"]["how"], "derived")
+        if g("flat_buffer_elements") and (tp or 1) and not g("experts"):
+            fe = g("flat_buffer_elements")
+            tot_bl = g("parameters_blocks") + 2 * (g("parameters_embedding") or 0)
+            add("check: the file's own largest flat buffer", "yes", f"{fe:,} elements per rank (x {tp} = {fe * tp / 1e9:.1f} billion) against {g('parameters_blocks') / 1e9:.1f}-{tot_bl / 1e9:.1f} billion derived from the shapes",
+                "the job zeroes one flat buffer per step; for a mixture of experts it is split per expert group. Where it exceeds the shape count (padding or extra parameters) the count above is only good to about 10%", "read")
+        if g("expert_buffer_check"):
+            add("check: expert parameters against the file's flat buffer", "yes", f"{g('expert_buffer_check'):,} elements, an exact match", S["expert_buffer_check"]["how"], "read")
+        T = (S.get("timing") or {}).get("value")
+        if T and T.get("busy_sum_us"):
+            bs = T["busy_sum_us"]; tot = sum(bs.values())
+            add("where the GPU's kernel time goes", "yes", ", ".join(f"{c} {v / tot * 100:.0f}%" for c, v in sorted(bs.items(), key=lambda kv: -kv[1])) + f" of {tot / 1e6:.1f} s of kernel time", "sum of kernel durations by kernel name (communication kernels include time spent waiting for other ranks; no start times in this file, so overlap between kernels is not known)", "read")
+            if "span_us" in T:
+                add("communication hidden behind compute", "yes", f"{T['comm_overlapped_with_compute_us'] / max(T['comm_union_us'], 1) * 100:.0f}%", "intersection of kernel intervals", "read")
+            else:
+                add("whether communication overlaps compute", "no", None, "the file records durations but not start times of kernels", "not exposed")
         if g("parameters_active_blocks"):
             add("parameters used per token (mixture of experts)", "yes", f"{g('parameters_active_blocks') / 1e9:.1f} billion in the blocks", S["parameters_active_blocks"]["how"], "derived")
         if g("flops_per_rank_step"):
@@ -135,6 +152,16 @@ def build(res, scan=None, shape=None):
         for cat, label in (("framework", "training framework"), ("optimizer", "optimizer"), ("attention", "attention kernel"), ("numerics", "numeric format"), ("position", "position embedding")):
             if cat in mk:
                 add(label, "yes", ", ".join(mk[cat]), "operator and kernel names recorded in the file", "read")
+        pg = [x for x in scan.get("process_groups", []) if isinstance(x, dict)]
+        if pg:
+            world = max((x.get("group_size") or 0) for x in pg)
+            groups = sorted({(x["group_size"], tuple(x["ranks"])) for x in pg if x.get("ranks") and x.get("group_size", 0) > 1 and "gloo" not in x.get("backend_config", "")})
+            desc = "; ".join(f"{n} ranks {list(r) if len(r) <= 8 else str(list(r[:4])) + '...'}" for n, r in groups)
+            add("number of GPUs in the job", "yes", world, "size of the default process group", "read")
+            if groups:
+                add("which ranks share each parallel group", "yes", desc, "the process-group table lists this rank's group members; consecutive ranks are the tensor group, a constant stride is data or expert parallel (so which GPUs sit on one node follows from the launcher's rank order)", "read")
+            if any("gloo" in x.get("backend_config", "") for x in pg):
+                add("CPU (Gloo) groups present", "yes", True, "backend of the process-group table: Gloo groups are used for host-side coordination such as checkpointing", "read")
         gpu = scan["gpu_stream_us"]
         comp = max(gpu.values()) if gpu else 0
         evs = scan["events"]
