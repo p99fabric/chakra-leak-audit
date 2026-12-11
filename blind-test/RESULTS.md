@@ -48,3 +48,22 @@ True model inside the consistent-candidate set: 14 of 16. Mean set size 3.1 of 6
 **The price.** Cases the old rule got right by luck on a model that is not in the catalog now come back ambiguous. On the first held-out set hidden size goes from 10 right / 1 wrong / 5 not answered to 9 / 0 / 7; on the dev set from 8 right to 7. Layers, tensor-parallel size and micro-batches are unchanged everywhere. The dry-run files carry no embedding shape, so only the real traces get the exact reading (all three real sets now read hidden size exactly).
 
 **This set is spent for tuning, and the first held-out set's truth is published.** `heldout/truth.sealed.json` and `heldout2/truth.sealed.json` are in the repository so the scores can be checked. Anyone who wants a blind test of a later solver needs fresh cases: `blind-test/generate/make_megatron.py` makes them.
+
+## Pipeline-parallel traces (2026-12-11)
+
+**What the solver reads from one rank of one stage.** The stage's role (first, middle or last), its number of layers, its micro-batch count and its recomputed layers, from the stage's own collectives plus its send/receive events. Per micro-batch a stage of n layers issues 6n all-gathers (+1 on the first stage, +2 on the last) and 4n reduce-scatters (+1 on the first, +1 on the last); recomputing r layers adds 2r of each. So (all-gathers - reduce-scatters) = 2n (+1 on the last stage), which gives n whatever r is. The micro-batch count is the send/receive count divided by 2 (first or last stage) or 4 (middle). The total layer count is n x the pipeline size, and one rank's collectives do not carry the pipeline size: it must be supplied (`assumed_pp` in the JSON, or the process-group table of a real file once someone reads it from there). Without it the total is reported as ambiguous.
+
+**What the test is.** `blind-test/dev` (5 cases) and `blind-test/heldout3` (8 cases, sealed truth, opaque ids), written and committed before the solver handled pipelines. Each case is one rank of one stage. The tensor/sequence-parallel collectives are issued by real megatron-core 0.20.0 code (a one-stage dry run); **the send/receive events are composed by the generator** in Megatron's non-interleaved 1F1B order, one activation-sized message per forward and per backward. **No real pipeline trace exists in what we hold, so the send/receive format of a real Chakra file is an assumption, and the test shares the author's reading of it.** The solver was frozen at `ad76ef3` and the held-out set scored once.
+
+| Held-out (8 cases) | Right | Wrong | Not answered |
+|---|---|---|---|
+| layers per stage | 8 | 0 | 0 |
+| stage role | 8 | 0 | 0 |
+| tensor-parallel size | 8 | 0 | 0 |
+| micro-batches | 8 | 0 | 0 |
+| total layers (pipeline size supplied) | 8 | 0 | 0 |
+| hidden size | 5 | 0 | 3 |
+
+True model inside the candidate set in 6 of 8 (mean set size 3.4 of 63). The two misses are models that are not in the catalog (Yi-34B, and a custom shape). Hidden size is not answered where the stage has neither the loss all-reduces (only the last stage issues them) nor an embedding shape: the activation buffer is tokens x hidden x bytes, one equation in three unknowns, and the report lists the hidden sizes of catalog models that fit.
+
+**Limits.** Tested on the non-interleaved 1F1B schedule with one micro-batch size, no virtual stages, no pipeline combined with experts or data-parallel gradient traffic, and the composed send/receive format. Interleaved schedules would change the per-micro-batch counts and are not read. A real stage's file may carry its sends and receives differently (batched, with peers, with sizes that include a header).
