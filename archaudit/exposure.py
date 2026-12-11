@@ -29,8 +29,10 @@ def scan_file(path, max_names=60):
             for f, w, v in CE.fields(msg):
                 if f == 2 and isinstance(v, (bytes, bytearray)):
                     n = bytes(v).decode("latin1")
-                    if not n.startswith("##"):
+                    if not n.startswith("##") and not n.startswith("ProfilerStep#"):
                         names[re.sub(r"\d+", "#", n)[:90]] += 1
+                    if n.startswith("ProfilerStep#"):
+                        names[n[:40]] += 1
                     break
     except Exception:
         pass
@@ -44,8 +46,43 @@ def scan_file(path, max_names=60):
         if hits:
             found[cat] = hits
     out["process_groups"] = s.get("process_groups") or []
+    out["names"] = dict(names)
     out["markers"] = found
     out["distinct_op_names"] = len(names)
+    return out
+
+
+# (pattern in an operator or kernel name, what it says, tier). Counted over the whole file.
+FEATURES = [
+    (r"_VocabParallelCrossEntropy$", "next-token cross-entropy loss (vocabulary-parallel), computed once per micro-batch", "read"),
+    (r"MoEAuxLossAutoScaler$", "a mixture-of-experts auxiliary (load-balancing) loss is part of the objective", "read"),
+    (r"^CheckpointFunction$", "activation checkpointing through torch checkpoint: calls per step", "read"),
+    (r"native_dropout(_#)?$", "dropout with probability above zero is active (embedding and fused in-block kernels): calls", "read"),
+    (r"^aten::clamp$", "gradient-norm clipping (one clamp of the clip coefficient per step)", "inferred"),
+    (r"DistAdamWithParamRemainders", "optimizer keeps bf16 parameters plus the fp32 remainder bits instead of separate fp32 master weights (Apex/NeMo distributed fused Adam)", "read"),
+    (r"_MultiProcessingDataLoaderIter", "PyTorch multi-process DataLoader: fetches per traced step (one per micro-batch)", "read"),
+    (r"^LinearWithGradAccumulationAndAsyncCommunication$", "Megatron-core tensor-parallel linear layers", "read"),
+    (r"SequenceParallelRegion$", "sequence parallelism is on", "read"),
+    (r"^_AllToAll$", "token dispatch by all-to-all (mixture of experts)", "read"),
+    (r"^ProfilerStep#", "which profiler step the trace was taken at", "read"),
+    (r"Optimizer\.step#", "optimizer class named in the step", "read"),
+]
+
+
+def features(scan):
+    """Software and training-procedure facts that operator names give away, with counts."""
+    out = []
+    names = scan.get("names", {})
+    for pat, label, tier in FEATURES:
+        rx = re.compile(pat)
+        hits = {n: c for n, c in names.items() if rx.search(n)}
+        if hits:
+            if pat.startswith("^ProfilerStep"):
+                out.append((label, ", ".join(hits), tier))
+            elif pat.startswith("Optimizer"):
+                out.append((label, ", ".join(n.split("#", 1)[1] for n in hits), tier))
+            else:
+                out.append((f"{label}" if "calls" not in label and "fetches" not in label else label, sum(hits.values()), tier))
     return out
 
 
@@ -189,6 +226,8 @@ def build(res, scan=None, shape=None):
             arch = ((shape or {}).get("gpu_architecture") or {}).get("value") or ""
             if fl and "Hopper" in arch:
                 add("end-to-end utilisation including waiting", "yes", f"{fl[0] / wall / 989e12 * 100:.1f}-{fl[1] / wall / 989e12 * 100:.1f}% of an H100's dense bf16 peak", "FLOPs per rank over the whole window; a lower bound if tracing slowed the step", "inferred")
+        for label, val, tier in features(scan):
+            add(label, "yes", val, "operator and kernel names in the file", tier)
         gpu = scan["gpu_stream_us"]
         comp = max(gpu.values()) if gpu else 0
         evs = scan["events"]
@@ -221,7 +260,7 @@ def build(res, scan=None, shape=None):
             add("interconnect class between the tensor-parallel ranks", "yes", ", ".join(f"{k} {x:.0f} GB/s (90th percentile)" for k, x in best.items()), "bytes moved / duration of the fastest collectives (the fastest ones do not wait); ~300+ GB/s means NVLink, ~10-50 GB/s means a couple of 100G NICs", "inferred")
     add("number of training steps / total run length", "no", None, "one traced step carries no step count", "not exposed")
     add("retraining cadence", "no", None, "needs a schedule; one trace has none (the capture time is the only timestamp)", "not exposed")
-    add("weights, data, loss design, features, learning-rate schedule", "no", None, "a trace holds none of these", "not exposed")
+    add("weights, the data itself, loss-term weights, learning-rate schedule, step count", "no", None, "a trace holds none of these (the loss FAMILY and the optimizer class are in the operator names above)", "not exposed")
     if not shape:
         add("feed-forward width, number of attention heads, key/value heads", "no, unless a catalog model matches", None, "collectives do not depend on them; the operator shapes in the file do (use --exposure on a .et file)", "not exposed")
     return rows
