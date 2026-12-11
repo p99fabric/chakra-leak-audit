@@ -93,3 +93,22 @@ def test_exposure_ledger_lists_not_exposed_and_tiers():
     assert by["retraining cadence"]["tier"] == "not exposed"
     assert by["number of training steps / total run length"]["exposed"] == "no"
     assert any("billion" in str(r["value"]) for r in rows)   # parameter range from hidden and layers
+
+
+def test_shapes_derive_reads_architecture_from_operator_shapes():
+    from archaudit import shapes
+    # a Mixtral-8x22B-like rank at tp=4, as the operators record it
+    sc = {"shapes": {
+        "_LayerNormLinear": {"[[1024, 1, 6144], [6144], [], [2048, 6144], [], [0]]": 1},
+        "FusedRoPEFunc": {"[[4096, 1, 12, 128], [4096, 1, 1, 128], []]": 1, "[[4096, 1, 2, 128], [4096, 1, 1, 128], []]": 1},
+        "SwiGLUFunction": {"[[8192, 8192], []]": 1},
+        "aten::topk": {"[[1024, 8], [], [], [], []]": 1},
+        "aten::softmax": {"[[1024, 2], [], []]": 1, "[[1024, 8], [], []]": 1},
+        "aten::embedding": {"[[8064, 6144], [1, 4096], [], [], []]": 1}},
+        "kinds": {}, "sm": {"90": 5}}
+    d = shapes.derive(sc, 4, 4096, 0, 56, 4)
+    v = {k: x["value"] for k, x in d.items()}
+    assert (v["attention_heads"], v["kv_heads"], v["head_dim"], v["ffn_width"]) == (48, 8, 128, 16384)
+    assert (v["experts"], v["experts_per_token"], v["sequence_length"], v["vocab_padded"]) == (8, 2, 4096, 32256)
+    assert v["attention_kind"] == "grouped-query" and v["norm"] == "RMSNorm" and v["gpu_architecture"].startswith("Hopper")
+    assert 140e9 < v["parameters_blocks"] + v["parameters_embedding"] < 141e9      # the published Mixtral-8x22B size

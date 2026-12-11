@@ -95,7 +95,9 @@ def main(argv=None):
     if a.exposure:
         from archaudit import exposure
         scan = exposure.scan_file(files[0])
-        rows = exposure.build(res, scan)
+        from archaudit import shapes
+        sh = shapes.derive(shapes.scan(files[0]), (res["layout"].get("tp") or {}).get("value") or a.tp or 1, (res["fields"].get("tokens_per_microbatch") or {}).get("value"), (res["layout"].get("recompute_layers") or {}).get("value") or 0, (res["fields"].get("layers") or {}).get("value"), (res["layout"].get("microbatches") or {}).get("value"))
+        rows = exposure.build(res, scan, sh)
         print("\nWhat this file gives away\n" + exposure.render(rows))
         summary["exposure"] = rows
     out = os.path.join(a.out, os.path.splitext(os.path.basename(files[0]))[0] + ".result.json")

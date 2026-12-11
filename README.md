@@ -91,3 +91,22 @@ More: https://weftinfra.com
 - inferred from durations: the achieved TFLOP/s per GPU (a hint at the GPU generation, weak) and the achieved collective bandwidth between tensor-parallel ranks (NVLink class vs. a couple of NICs).
 
 Rows that stay *not exposed* are listed on purpose: number of steps and retraining cadence (one trace has no step count), weights, data, loss, learning-rate schedule, feed-forward width and head counts unless a public model matches. Run on the three real sets, the ledger reads framework, optimizer and capture date as plainly as it reads the layer count; those results are not committed. The GPU-generation row uses an assumed 10-16 x hidden^2 parameters per layer and a datasheet peak, so treat it as a hint; it is skipped for mixture-of-experts files and for files without durations.
+
+
+### The operator shapes are the larger leak
+
+The collectives fix a model's hidden size, layer count and parallel layout. The file also records the **input shape of every operator**, and those fix everything else. `archaudit/shapes.py` reads them (`--exposure` on a `.et` file) and, on the three real rank files we hold, returns without any catalog:
+
+| | Llama3-70B-named set | GPT-175B set | Mixtral-8x22B set |
+|---|---|---|---|
+| attention heads / key-value heads / head size | 64 / **64** / 128 | 96 / 96 / 128 | 48 / 8 / 128 |
+| feed-forward width, activation, norm | 28,672, SwiGLU, RMSNorm | 49,152, GELU, LayerNorm with biases | 16,384, SwiGLU, RMSNorm |
+| positions | rotary | learned table of 2,048 | rotary |
+| experts / per token | - | - | 8 / 2 |
+| sequence length x micro-batch | 8,192 x 1 | 2,048 x 1 | 4,096 x 1 |
+| padded vocabulary (tokenizer hint) | 129,024 (Llama 3) | 53,248 (GPT-2 BPE family) | 32,256 (SentencePiece 32k) |
+| parameters from the shapes | 78.9-80.0 B | 174.6-175.3 B | 140.4-140.6 B (38.8 B active) |
+| GPU architecture (kernel names) | Hopper | not recorded | Hopper |
+| compute rate from exact FLOPs / GPU busy time | 573-609 TFLOP/s (58-62% of H100 peak) | no durations | 559-579 TFLOP/s (57-59%) |
+
+Checks: the Mixtral parameter count lands on the published 141 B total and 39 B active, and its non-expert parameters computed from the shapes (5.332 B) match the size of the file's own gradient buffer (5.343 B) to 0.2%; the GPT-175B and Mixtral rows agree with the catalog models the collectives matched. **The Llama3-70B-named file does not match the public Llama 3 70B**: its fused QKV weight has (64 + 2 x 64) x 128 rows, so it is multi-head attention with 64 key/value heads (about 80 B parameters), where the published model has 8. A name match from collectives alone calls it Llama 3 70B; the shapes say it is not. The tokenizer family is a hint (padding to a multiple of 128 x tp is a Megatron convention, other tokenizers share vocabulary sizes). Learned from this: stripping or rounding message sizes does nothing against the shapes, which are in separate fields.

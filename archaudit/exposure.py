@@ -53,11 +53,12 @@ def _median(x):
     return x[len(x) // 2] if x else None
 
 
-def build(res, scan=None):
+def build(res, scan=None, shape=None):
     """The ledger, as a list of rows {item, exposed, value, how, tier}."""
     f, L = res["fields"], res["layout"]
     v = lambda d, k: (d.get(k) or {}).get("value")
     rows = []
+    cands = [c["name"] for c in res.get("candidates", [])]
     add = lambda item, exposed, value, how, tier: rows.append({"item": item, "exposed": exposed, "value": value, "how": how, "tier": tier})
     h, n_l, tp, M = v(f, "hidden"), v(f, "layers"), v(L, "tp"), v(L, "microbatches")
     tokens = v(f, "tokens_per_microbatch")
@@ -70,13 +71,55 @@ def build(res, scan=None):
     add("activation recomputation (layers recomputed)", "yes" if v(L, "recompute_layers") is not None else "no", v(L, "recompute_layers"), "extra all-gather / reduce-scatter per recomputed layer", "derived")
     if v(f, "moe_top_k"):
         add("experts per token (top-k)", "yes", v(f, "moe_top_k"), "all-to-all message size / activation shard", "derived")
-        add("number of experts", "no, only a multiple of the expert-parallel group", v(L, "ep"), "", "not exposed")
+        if not shape or "experts" not in shape:
+            add("number of experts", "no, only a multiple of the expert-parallel group", v(L, "ep"), "", "not exposed")
     if v(L, "dp"):
         add("data-parallel degree", "yes", v(L, "dp"), "group size of the gradient collectives", "read")
     if v(f, "grad_buffer_bytes"):
-        add("parameter count (per tensor-parallel rank)", "yes", v(f, "grad_buffer_bytes"), "size of the gradient reduce-scatter", "read")
+        add("non-expert parameters per tensor-parallel rank", "yes", f"{v(f, 'grad_buffer_bytes') // 2:,} (bf16 gradient buffer / 2)", "size of the gradient reduce-scatter", "read")
+    if shape:
+        S = shape
+        g = lambda k: (S.get(k) or {}).get("value")
+        for k, label, how in (("attention_heads", "attention heads", ""), ("kv_heads", "key/value heads", ""), ("head_dim", "head size", ""), ("attention_kind", "attention kind", ""),
+                              ("ffn_width", "feed-forward width", ""), ("activation", "activation function", ""), ("norm", "normalisation", ""), ("position_embedding", "position encoding", ""),
+                              ("sequence_length", "sequence length", ""), ("micro_batch_size", "micro-batch size (sequences)", ""), ("position_table", "context length of learned positions", ""),
+                              ("experts", "number of experts", ""), ("experts_per_token", "experts per token", ""), ("vocab_padded", "vocabulary size (padded)", ""), ("tokenizer_family", "tokenizer family", ""),
+                              ("gpu_architecture", "GPU architecture", ""), ("torch_compile", "torch.compile in use", ""), ("linear_bias", "bias on the projections", "")):
+            if k in S:
+                add(label, "yes", S[k]["value"], S[k]["how"], S[k]["tier"])
+        if g("parameters_blocks"):
+            tot = g("parameters_blocks") + (g("parameters_embedding") or 0)
+            add("parameter count", "yes (to about 1%)", f"{tot / 1e9:.1f} billion with one embedding table; {(tot + (g('parameters_embedding') or 0)) / 1e9:.1f} billion if the output layer is untied", S["parameters_blocks"]["how"], "derived")
+        if g("parameters_active_blocks"):
+            add("parameters used per token (mixture of experts)", "yes", f"{g('parameters_active_blocks') / 1e9:.1f} billion in the blocks", S["parameters_active_blocks"]["how"], "derived")
+        if g("flops_per_rank_step"):
+            lo, hi = g("flops_per_rank_step")
+            sc_ = scan or {}
+            comp = max((sc_.get("gpu_stream_us") or {0: 0}).values())
+            if comp:
+                add("achieved compute rate per GPU", "yes", f"{lo / (comp / 1e6) / 1e12:.0f}-{hi / (comp / 1e6) / 1e12:.0f} TFLOP/s", "exact parameter count x tokens per step over the GPU stream's busy time; causal-half to full attention", "derived")
+                arch = g("gpu_architecture") or ""
+                peak = 989 if "Hopper" in arch else (312 if "A100" in arch else None)
+                if peak:
+                    add("share of the GPU's datasheet peak reached", "yes", f"{lo / (comp / 1e6) / 1e12 / peak * 100:.0f}-{hi / (comp / 1e6) / 1e12 / peak * 100:.0f}% of {peak} TFLOP/s (dense bf16)", "a quality-of-training-stack signal: how well tuned the job is", "inferred")
+    if shape and cands:
+        from . import catalog as _cat
+        try:
+            byname = {n: m for m in _cat.load() for n in [m["name"]] + m.get("aliases", [])}
+        except Exception:
+            byname = {}
+        diffs = []
+        for nm in cands:
+            m = byname.get(nm)
+            if not m:
+                continue
+            bad = [f"{lab} {m.get(key)} (published) vs {shape[sk]['value']} (read)" for key, sk, lab in (("kv_heads", "kv_heads", "key/value heads"), ("heads", "attention_heads", "heads"), ("ffn", "ffn_width", "feed-forward width"))
+                   if sk in shape and m.get(key) and m.get(key) != shape[sk]["value"]]
+            diffs.append(f"{nm}: " + ("; ".join(bad) if bad else "agrees on heads, key/value heads and feed-forward width"))
+        if diffs:
+            add("does the matching published model agree with the shapes", "yes", diffs, "the operator shapes are the model that ran; a name match from the collectives alone can be wrong", "read")
     # parameter count estimate for dense models from hidden and layers alone
-    if h and n_l and not v(L, "moe"):
+    if h and n_l and not v(L, "moe") and not shape:
         lo, hi = n_l * 10 * h * h, n_l * 16 * h * h
         add("parameter count of the transformer blocks", "a range", f"{lo / 1e9:.0f}-{hi / 1e9:.0f} billion", "10-16 x hidden^2 per layer (gated or plain MLP, plain or grouped attention); add the embedding if the vocabulary is read", "inferred")
     cands = [c["name"] for c in res.get("candidates", [])]
@@ -101,7 +144,7 @@ def build(res, scan=None):
         if comm:
             add("time spent in collectives in the traced step", "yes", f"{comm / 1e6:.1f} s", "collective durations (includes waiting for other ranks)", "read")
         # achieved compute rate -> GPU generation
-        if comp and h and n_l and tokens and M and tp and not v(L, "moe"):
+        if comp and h and n_l and tokens and M and tp and not v(L, "moe") and not shape:
             r = v(L, "recompute_layers") or 0
             flops_lo = (6 * n_l * 10 * h * h * tokens * M + 2 * 10 * h * h * tokens * M * r) / tp
             flops_hi = (6 * n_l * 16 * h * h * tokens * M + 2 * 16 * h * h * tokens * M * r) / tp
@@ -123,8 +166,8 @@ def build(res, scan=None):
     add("number of training steps / total run length", "no", None, "one traced step carries no step count", "not exposed")
     add("retraining cadence", "no", None, "needs a schedule; one trace has none (the capture time is the only timestamp)", "not exposed")
     add("weights, data, loss design, features, learning-rate schedule", "no", None, "a trace holds none of these", "not exposed")
-    if not (v(L, "moe") or (f.get("ffn") or {}).get("value")):
-        add("feed-forward width, number of attention heads, key/value heads", "no, unless a catalog model matches", None, "collectives do not depend on them", "not exposed")
+    if not shape:
+        add("feed-forward width, number of attention heads, key/value heads", "no, unless a catalog model matches", None, "collectives do not depend on them; the operator shapes in the file do (use --exposure on a .et file)", "not exposed")
     return rows
 
 

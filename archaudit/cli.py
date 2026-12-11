@@ -2,6 +2,12 @@ import argparse, json, sys
 from . import events, solver, report
 
 
+def _shape(a, r):
+    from . import shapes
+    v = lambda d, k: ((r.get(d) or {}).get(k) or {}).get("value")
+    return shapes.derive(shapes.scan(a.trace), v("layout", "tp") or a.tp or 1, v("fields", "tokens_per_microbatch"), v("layout", "recompute_layers") or 0, v("fields", "layers"), v("layout", "microbatches"))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="archaudit", description="Read the model architecture out of a Chakra execution trace.")
     ap.add_argument("trace", help="a Chakra .et file (one rank) or a trace-events/1 JSON file")
@@ -21,7 +27,7 @@ def main(argv=None):
     if a.exposure:
         from . import exposure
         scan = exposure.scan_file(a.trace) if a.trace.endswith(".et") else None
-        print("\nWhat this file gives away\n" + exposure.render(exposure.build(r, scan)))
+        print("\nWhat this file gives away\n" + exposure.render(exposure.build(r, scan, _shape(a, r) if a.trace.endswith(".et") else None)))
 
 
 if __name__ == "__main__":
