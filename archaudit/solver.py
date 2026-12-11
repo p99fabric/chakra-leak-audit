@@ -1,0 +1,399 @@
+"""Recover layout and architecture from the collective events of a training trace.
+
+Input: a Trace (events = (kind, per-rank input bytes, group size)). Output: a dict with the families it recognised, the layout, every recovered
+field marked exact / derived / ambiguous, and the catalog entries that are consistent with all of it.
+
+Status words used on every field:
+  exact      fixed by the numbers in the trace alone
+  derived    fixed once a stated, common assumption holds (for example 2-byte activations)
+  ambiguous  several values fit; they are listed
+  unknown    the trace says nothing about it
+
+Families handled: tensor parallel with sequence parallel (Megatron style), optional recomputation, optional expert all-to-all (MoE), optional
+data-parallel gradient traffic; and FSDP2 (per-layer all-gather / reduce-scatter). Pipeline-parallel traces (send/recv) are reported as
+unsupported rather than guessed.
+"""
+from collections import Counter
+from . import catalog as CAT
+
+AG, RS, AR, A2A, BC = "ALLGATHER", "REDUCESCATTER", "ALLREDUCE", "ALLTOALL", "BROADCAST"
+
+
+def _f(value=None, status="unknown", evidence="", values=None):
+    d = {"status": status, "evidence": evidence}
+    if values is not None:
+        d["values"] = values
+    if value is not None:
+        d["value"] = value
+    return d
+
+
+# ---------------------------------------------------------------- structure helpers
+
+def _period(sig):
+    """Smallest period of the sequence over its middle half, grown outward. Returns (period, reps, start) or None."""
+    n = len(sig)
+    if n < 6:
+        return None
+    ids = {}
+    sym = [ids.setdefault(s, len(ids)) for s in sig]
+    lo_m, hi_m = n // 4, n - n // 4
+    core = sym[lo_m:hi_m]
+    period = None
+    for p in range(1, len(core) // 2 + 1):
+        if core[p] == core[0] and core[:-p] == core[p:]:
+            period = p
+            break
+    if period is None:
+        return None
+    lo, hi = lo_m, hi_m
+    while lo > 0 and sym[lo - 1] == sym[lo - 1 + period]:
+        lo -= 1
+    while hi < n and sym[hi] == sym[hi - period]:
+        hi += 1
+    reps = (hi - lo) // period
+    return (period, reps, lo) if reps >= 2 else None
+
+
+def _longest_equal_ag_run(ev):
+    best = cur = 0
+    prev = None
+    for k, b, g in ev:
+        if k == AG and (prev is None or (b, g) == prev):
+            cur = cur + 1 if prev is not None else 1
+            prev = (b, g)
+        elif k == AG:
+            cur, prev = 1, (b, g)
+        else:
+            cur, prev = 0, None
+        best = max(best, cur)
+    return best
+
+
+def _pairs_ag_rs(ev):
+    """Adjacent (AG, RS) in the same group with RS == AG * group size: the tensor-parallel + sequence-parallel signature."""
+    n = 0
+    for (k1, b1, g1), (k2, b2, g2) in zip(ev, ev[1:]):
+        if k1 == AG and k2 == RS and g1 == g2 and g1 > 1 and b2 == b1 * g1:
+            n += 1
+    return n
+
+
+# ---------------------------------------------------------------- tensor parallel + sequence parallel
+
+def _solve_tpsp(tr, res):
+    ev = tr.events
+    # tensor-parallel group size: the group with the most AG/RS pair signatures
+    pair_by_g = Counter()
+    for (k1, b1, g1), (k2, b2, g2) in zip(ev, ev[1:]):
+        if k1 == AG and k2 == RS and g1 == g2 and g1 > 1 and b2 == b1 * g1:
+            pair_by_g[g1] += 1
+    g = pair_by_g.most_common(1)[0][0]
+    tp_ev = [e for e in ev if e[2] == g]
+    rs_sizes = Counter(b for k, b, gg in tp_ev if k == RS)
+    ag_sizes = Counter(b for k, b, gg in tp_ev if k == AG)
+    # attention-side buffer F: smallest reduce-scatter size whose per-rank all-gather exists
+    cands = sorted(b for b in rs_sizes if b % g == 0 and b // g in ag_sizes)
+    F = cands[0]
+    expert_classes = [b for b in cands if b != F and b % F == 0]
+    moe = bool(expert_classes) or any(k == A2A for k, _, _ in ev)
+    res["layout"]["tp"] = _f(g, "exact", f"{pair_by_g[g]} adjacent all-gather/reduce-scatter pairs in a group of {g} with reduce-scatter = {g} x all-gather")
+    res["layout"]["sequence_parallel"] = _f(True, "exact", "reduce-scatter size is exactly group size x all-gather size")
+
+    # tokens per micro-batch from the loss all-reduces (fp32: tokens x 4 B, and tokens x 8 B)
+    ar_sizes = Counter(b for k, b, gg in ev if k == AR)
+    best_t, best_n = None, 0
+    pair_ok = [x for x in ar_sizes if 2 * x in ar_sizes]           # the loss pair: tokens x 4 B and tokens x 8 B
+    for x, n in ar_sizes.items():
+        if pair_ok and x not in pair_ok:
+            continue
+        if x % 4 == 0 and x >= 64:
+            t = x // 4
+            if F % t == 0 and (F // t) % 2 == 0 and 128 <= F // t // 2 <= 1 << 17 and (F // t // 2) % g == 0:
+                if n > best_n or (n == best_n and best_t is not None and t < best_t):
+                    best_t, best_n = t, n
+    if best_t is None:
+        res["fields"]["tokens_per_microbatch"] = _f(None, "unknown", "no loss all-reduce of tokens x 4 bytes was found; tokens and hidden size separate only through the catalog")
+    else:
+        res["fields"]["tokens_per_microbatch"] = _f(best_t, "exact", f"{best_n} all-reduces of {best_t * 4} bytes (tokens x 4 B, fp32 per-token loss)")
+        opts = []
+        for b in (1, 2, 4, 8, 16):
+            if best_t % b == 0 and best_t // b >= 128:
+                opts.append({"micro_batch": b, "seq": best_t // b})
+        res["fields"]["seq_x_micro_batch"] = _f(None, "ambiguous", "tokens = sequence length x micro-batch size; the trace carries only the product", values=opts)
+    # hidden size: F = tokens x hidden x dtype
+    hid = {}
+    if best_t is not None:
+        for dt in (2, 4):
+            if F % (best_t * dt) == 0:
+                h = F // (best_t * dt)
+                if h % g == 0 and 128 <= h <= 1 << 17:
+                    hid[dt] = h
+        if 2 in hid:
+            res["fields"]["hidden"] = _f(hid[2], "derived", f"F = {F} B = tokens {best_t} x hidden x 2 B (bf16/fp16 activations assumed)" +
+                                          (f"; 4-byte activations would give {hid[4]}" if 4 in hid else ""))
+            res["fields"]["dtype_bytes"] = _f(2, "derived", "assumed 2-byte activations; the product hidden x dtype is exact")
+        elif hid:
+            dt, h = next(iter(hid.items()))
+            res["fields"]["hidden"] = _f(h, "derived", f"with {dt}-byte activations")
+        res["fields"]["hidden_x_dtype_bytes"] = _f(F // best_t if F % best_t == 0 else None, "exact", "attention-side message / tokens")
+    res["fields"]["activation_buffer_bytes"] = _f(F, "exact", "the reduce-scatter input of the attention side")
+
+    # micro-batches and layers
+    sig = [(k, b, gg) for k, b, gg in ev]
+    per = _period(sig)
+    first_loss = next((i for i, (k, b, gg) in enumerate(ev) if k == AR and best_t is not None and b == best_t * 4), None)
+    starts_at_fwd = ev[0][0] in (RS, AR) and ev[0][1] == F and ev[0][2] == g
+    L = None
+    if first_loss is not None and starts_at_fwd:
+        seg = ev[:first_loss]
+        n_ag = sum(1 for k, b, gg in seg if k == AG and b == F // g and gg == g)
+        if moe:
+            L = n_ag - 1                       # one attention-side all-gather per layer, plus the final one before the output layer
+            lev = "attention-side all-gathers before the first loss all-reduce = layers + 1"
+        else:
+            L = (n_ag - 1) // 2 if n_ag % 2 == 1 else None
+            lev = "all-gathers before the first loss all-reduce = 2 x layers + 1 (attention and MLP)"
+        if L:
+            res["fields"]["layers"] = _f(L, "exact", f"{n_ag} {lev}")
+    M = None
+    if per:
+        M = per[1]
+        res["layout"]["microbatches"] = _f(M, "derived", f"the collective sequence repeats {per[1]} times with period {per[0]} (first repeat starts at event {per[2]}); a trace that is a window of a longer run reports its window")
+    elif best_n:
+        res["layout"]["microbatches"] = _f(best_n, "derived", "number of loss all-reduces; assumes one pair per micro-batch")
+        M = best_n
+    # recomputation (dense): totals per micro-batch against the grammar
+    if L and M and not moe and not per:
+        pass
+    if L and M and not moe:
+        tot_rs = sum(1 for k, b, gg in tp_ev if k == RS and b == F)
+        tot_ag = sum(1 for k, b, gg in tp_ev if k == AG and b == F // g)
+        if per:
+            blk = ev[per[2]:per[2] + per[0]]
+            rs_m = sum(1 for k, b, gg in blk if k == RS and b == F and gg == g)
+            ag_m = sum(1 for k, b, gg in blk if k == AG and b == F // g and gg == g)
+        else:
+            rs_m, ag_m = tot_rs / M, tot_ag / M
+        r2 = rs_m - (4 * L + 2)
+        if r2 >= 0 and abs(r2 / 2 - round(r2 / 2)) < 1e-9:
+            r = int(round(r2 / 2))
+            res["layout"]["recompute_layers"] = _f(r, "derived" if r else "exact",
+                                                   f"reduce-scatters per micro-batch {rs_m:g} = 4 x layers + 2 + 2 x recomputed layers; all-gathers {ag_m:g} against {6 * L + 3 + 2 * r}")
+        else:
+            res["notes"].append(f"reduce-scatters per micro-batch ({rs_m:g}) do not fit 4 x layers + 2 + 2 x recompute; the layer count or the pattern is off")
+    # other small collectives (framework extras)
+    small = Counter((k, b, gg) for k, b, gg in ev if k in (AR, BC) and b < 4096)
+    if small:
+        res["notes"].append("small collectives seen (kind, bytes, group size: count): " + "; ".join(f"{k} {b} B in group {gg}: {n}" for (k, b, gg), n in sorted(small.items())[:8]))
+    if any(k == AR and b == F and gg == g for k, b, gg in ev):
+        res["notes"].append("an all-reduce of the full activation buffer appears: the embedding output is all-reduced instead of reduce-scattered, or tensor parallelism without sequence parallelism is mixed in")
+
+    # MoE
+    if moe:
+        res["layout"]["moe"] = _f(True, "exact", "expert-side buffers larger than the attention-side buffer and/or all-to-all collectives present")
+        a2a = Counter((b, gg) for k, b, gg in ev if k == A2A)
+        if a2a:
+            (ab, ag_), n = a2a.most_common(1)[0]
+            topk = (ab * g) / F
+            res["layout"]["ep"] = _f(ag_, "exact", f"all-to-all in a group of {ag_}")
+            if abs(topk - round(topk)) < 1e-9 and topk >= 1:
+                res["fields"]["moe_top_k"] = _f(int(round(topk)), "derived", f"all-to-all {ab} B = activation buffer {F} x top-k / tp {g}")
+            res["fields"]["experts"] = _f(None, "ambiguous", f"the expert-parallel group is {ag_}; the number of experts is a multiple of it, the trace does not say which", values=[f"{ag_} x k"])
+            if M:
+                res["fields"]["layers_from_all_to_all"] = _f(int(n / (4 * M)) if n % (4 * M) == 0 else None, "derived", f"{n} all-to-alls / (4 per layer x {M} micro-batches)")
+                if "layers" not in res["fields"] and n % (4 * M) == 0:
+                    res["fields"]["layers"] = _f(n // (4 * M), "derived", f"{n} all-to-alls / (4 per layer x {M} micro-batches): dispatch and combine, forward and backward")
+    # data-parallel traffic: big collectives in other groups
+    other = [(k, b, gg) for k, b, gg in ev if gg != g and k in (RS, AR, AG) and b > 8 * F // max(g, 1) and gg > 1]
+    if other:
+        big = max(other, key=lambda e: e[1])
+        res["layout"]["dp"] = _f(big[2], "derived", f"gradient-sized collectives in a group of {big[2]}")
+        res["fields"]["grad_buffer_bytes"] = _f(big[1], "exact", f"largest data-parallel collective ({big[0]})")
+        res["_grad"] = {"bytes": big[1], "group": big[2], "kind": big[0]}
+    res["_tp"] = {"g": g, "F": F, "tokens": best_t, "hid": hid, "L": L, "moe": moe, "M": M}
+
+
+# ---------------------------------------------------------------- FSDP2
+
+def _plausible_layers(P, limit=12):
+    """Architectures (h, heads, kv heads, ffn, gated) that give exactly P parameters per layer with head size 128 (or 64), RMSNorm, no biases."""
+    out = []
+    for hd in (128, 64):
+        for h in range(512, 32769, 128):
+            nh = h // hd
+            if nh * hd != h:
+                continue
+            for ratio in (1, 2, 4, 8, 16):
+                if nh % ratio:
+                    continue
+                kv = nh // ratio
+                attn = 2 * h * h + 2 * h * kv * hd
+                for gated, m in ((True, 3), (False, 2)):
+                    rest = P - attn - 2 * h
+                    if rest > 0 and rest % (m * h) == 0:
+                        f = rest // (m * h)
+                        if 1.5 <= f / h <= 6:
+                            out.append({"hidden": h, "heads": nh, "kv_heads": kv, "head_dim": hd, "ffn": f, "gated": gated})
+    out.sort(key=lambda a: (abs(a["ffn"] / a["hidden"] - 3.5), -a["head_dim"]))
+    return out[:limit], len(out)
+
+
+def _solve_fsdp(tr, res):
+    ev = tr.events
+    w = Counter(g for k, b, g in ev if k in (AG, RS) and g > 1).most_common(1)[0][0]
+    res["layout"]["fsdp"] = _f(True, "derived", "a run of three or more equal-size all-gathers (one per layer) with no reduce-scatter between them")
+    res["layout"]["shard_group"] = _f(w, "exact", f"all-gather / reduce-scatter group of {w}")
+    sig = [(k, b, g) for k, b, g in ev]
+    per = _period(sig)
+    block = ev[per[2]:per[2] + per[0]] if per else ev
+    steps = per[1] if per else 1
+    res["layout"]["steps"] = _f(steps, "derived", "repeats of the collective sequence" if per else "no repeat found: one step assumed")
+    ag = Counter(b for k, b, g in block if k == AG and g == w)
+    rs = Counter(b for k, b, g in block if k == RS and g == w)
+    layer_ag, n_ag = ag.most_common(1)[0]
+    # per-layer reduce-scatters: the dominant reduce-scatter size
+    layer_rs, n_rs = rs.most_common(1)[0] if rs else (None, 0)
+    L = n_rs
+    res["fields"]["layers"] = _f(L, "derived" if L else "unknown", f"{n_rs} reduce-scatters of the layer-sized gradient buffer in one step (one per layer); torchtitan-style one FSDP unit per layer assumed")
+    if layer_rs:
+        ratio = layer_rs / layer_ag
+        if abs(ratio - 2 * w) < 1e-6:
+            pdt, gdt = 2, 4
+            ev_txt = "reduce-scatter = 2 x group x all-gather: bf16 parameters, fp32 gradient reduction"
+            st = "derived"
+        elif abs(ratio - w) < 1e-6:
+            pdt = gdt = None
+            ev_txt = "reduce-scatter = group x all-gather: parameters and gradients share a dtype (2 B or 4 B)"
+            st = "ambiguous"
+        else:
+            pdt = None
+            ev_txt = f"reduce-scatter / all-gather = {ratio:g} x; not a standard dtype pair"
+            st = "unknown"
+        res["fields"]["fsdp_dtypes"] = _f(None if pdt is None else {"param_bytes": pdt, "grad_bytes": gdt}, st, ev_txt)
+        opts = [pdt] if pdt else [2, 4]
+        pl = {o: layer_ag * w // o for o in opts}
+        res["fields"]["params_per_layer"] = _f(pl[opts[0]] if len(opts) == 1 else None, "derived" if len(opts) == 1 else "ambiguous",
+                                                f"layer all-gather {layer_ag} B x group {w} / parameter bytes" + ("" if len(opts) == 1 else ": 2 B or 4 B"), values=None if len(opts) == 1 else [pl[o] for o in opts])
+        res["_fsdp"] = {"w": w, "L": L, "params_per_layer": pl, "layer_ag": layer_ag}
+        P = pl[opts[0]]
+        fam, total = _plausible_layers(P)
+        res["fields"]["layer_shapes"] = _f(None, "ambiguous" if total != 1 else "derived", f"{total} (hidden, heads, kv heads, ffn) combinations with head size 128 or 64, RMSNorm and no biases give exactly {P} parameters per layer; the closest to a typical ffn/hidden ratio are listed", values=fam)
+    other_ag = sorted(((b, n) for b, n in ag.items() if b != layer_ag), key=lambda x: -x[0])
+    if other_ag:
+        res["fields"]["other_fsdp_units"] = _f(None, "exact", "all-gathers of other sizes (embedding, output layer, norm): " + ", ".join(f"{b} B x{n}" for b, n in other_ag[:4]), values=[{"bytes": b, "count": n} for b, n in other_ag[:4]])
+        res["_fsdp"]["other_ag"] = other_ag
+
+
+# ---------------------------------------------------------------- candidates
+
+def _rel(a, b):
+    return abs(a - b) / max(abs(b), 1)
+
+
+def _rank(tr, res, models):
+    out = []
+    tp = res.get("_tp")
+    fs = res.get("_fsdp")
+    grad = res.get("_grad")
+    emb = tr.shapes.get("embedding")
+    for m in models:
+        if m.get("kind") not in ("dense", "moe"):
+            continue
+        checks, resid = {}, {}
+        ok = True
+        if tp:
+            L = tp["L"]
+            if L:
+                checks["layers"] = m["layers"] == L
+                if not checks["layers"]:
+                    ok = False
+            if tp["tokens"]:
+                hs = [h for h in tp["hid"].values()]
+                checks["hidden"] = m["hidden"] in hs
+                if not checks["hidden"]:
+                    ok = False
+            else:
+                F, g = tp["F"], tp["g"]
+                checks["hidden"] = any(F % (m["hidden"] * dt) == 0 for dt in (2, 4))
+                if not checks["hidden"]:
+                    ok = False
+            if (m["hidden"] % tp["g"]) != 0:
+                checks["tp_divides_hidden"] = False
+                ok = False
+            if tp["moe"] != (m["kind"] == "moe"):
+                checks["moe"] = False
+                ok = False
+            if emb:
+                est = emb[0] * tp["g"]
+                checks["vocab"] = _rel(est, m["vocab"]) < 0.02 if m.get("vocab") else None
+                resid["vocab"] = round(_rel(est, m["vocab"]), 4) if m.get("vocab") else None
+                if checks["vocab"] is False:
+                    ok = False
+            if grad and m["kind"] == "dense":
+                P = CAT.dense_params(m)
+                if P:
+                    rep = P["norm_params"]
+                    pr = (P["total"] - rep) / tp["g"] + rep
+                    best = min(_rel(pr, grad["bytes"] / gb) for gb in (2, 4))
+                    resid["params_per_rank"] = round(best, 4)
+                    checks["params"] = best < 0.01
+                    if not checks["params"]:
+                        ok = False
+        elif fs and m["kind"] == "dense":
+            checks["layers"] = fs["L"] == m["layers"] if fs["L"] else None
+            if checks["layers"] is False:
+                ok = False
+            P = CAT.dense_params(m)
+            if P:
+                best = min(_rel(P["per_layer"], v) for v in fs["params_per_layer"].values())
+                best2 = min(_rel(P["per_layer"] - (2 * 128 if m.get("name", "").startswith("qwen3") else 0), v) for v in fs["params_per_layer"].values())
+                b = min(best, best2)
+                resid["params_per_layer"] = round(b, 6)
+                checks["params_per_layer"] = b < 5e-4
+                if not checks["params_per_layer"]:
+                    ok = False
+        else:
+            continue
+        out.append({"name": m["name"], "aliases": m.get("aliases", []), "consistent": ok, "checks": checks, "residuals": resid, "dims": {k: m.get(k) for k in ("layers", "hidden", "ffn", "heads", "kv_heads", "vocab", "experts")}})
+    cons = [c for c in out if c["consistent"]]
+    return cons, len(out)
+
+
+# ---------------------------------------------------------------- entry point
+
+def solve(tr, models=None):
+    models = models if models is not None else CAT.load()
+    ev = tr.events
+    res = {"source": tr.source, "events": len(ev), "family": [], "layout": {}, "fields": {}, "notes": list(tr.notes), "unsupported": [], "candidates": []}
+    if not ev:
+        res["unsupported"].append("no collective events")
+        return res
+    kinds = Counter(k for k, _, _ in ev)
+    res["event_counts"] = dict(kinds)
+    if any(k in ("SEND", "RECV") for k in kinds):
+        res["unsupported"].append("send/receive events present: pipeline parallelism is not analysed; the other findings may still hold for the tensor- and data-parallel part")
+    ag_run = _longest_equal_ag_run(ev)
+    pairs = _pairs_ag_rs(ev)
+    if ag_run >= 3 and pairs < 4:
+        res["family"].append("fsdp2")
+        _solve_fsdp(tr, res)
+    elif pairs >= 4:
+        res["family"].append("tensor_parallel_sequence_parallel")
+        _solve_tpsp(tr, res)
+    else:
+        big = Counter((k, b, g) for k, b, g in ev).most_common(3)
+        res["unsupported"].append("not recognised as a transformer training trace (no tensor-parallel/sequence-parallel pairs and no per-layer FSDP all-gathers)")
+        ar = [(b, g) for k, b, g in ev if k == AR]
+        if ar:
+            b, g = max(ar)
+            res["notes"].append(f"the largest all-reduce is {b} bytes in a group of {g}: a data-parallel gradient all-reduce of {b // 4} fp32 or {b // 2} bf16 values, if it is one")
+    if "_tp" in res or "_fsdp" in res:
+        cons, n = _rank(tr, res, models)
+        res["candidates"] = cons
+        res["catalog_size"] = n
+        if "layers" not in res["fields"] and "_tp" in res and res["_tp"]["L"] is None:
+            res["notes"].append("layer count not read from the trace (it does not start at a forward pass); candidates are not filtered by layers")
+    for k in ("_tp", "_fsdp", "_grad"):
+        res.pop(k, None)
+    return res

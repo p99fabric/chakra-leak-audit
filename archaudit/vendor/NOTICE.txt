@@ -1,0 +1,4 @@
+chakra_et.py is a dependency-free reader for Chakra execution-trace (.et) files. It is copied unmodified
+from the author's separate working repository. It parses a file as data only; nothing in
+a trace is executed. It optionally calls a Rust helper (chakra-fast) if one is present next to it; this
+repo does not include that helper, so the pure-Python path is used.
