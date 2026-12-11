@@ -130,3 +130,78 @@ def test_hyperparams_from_recorded_scalars():
     assert H.derive(rec2)["optimizer_step_index"]["value"] == [1, 2, 3]
     # an optimizer inside an extension records nothing
     assert not any(k.startswith("optimizer_") for k in H.derive({"aten::dropout": ["[[1], 0.0, True]"]}))
+
+
+def _toy(tmp):
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "experiments"))
+    import make_toy_trace
+    p = os.path.join(tmp, "toy.et")
+    make_toy_trace.make(p)
+    return p
+
+
+def test_scrub_keeps_the_simulator_view_and_drops_the_rest():
+    import tempfile
+    from archaudit import scrub
+    from archaudit.vendor import chakra_et as CE
+    with tempfile.TemporaryDirectory() as tmp:
+        src = _toy(tmp)
+        dst = os.path.join(tmp, "scrubbed.et")
+        st = scrub.scrub(src, dst)
+        assert scrub.sim_fingerprint(src) == scrub.sim_fingerprint(dst)       # a simulator reads the same trace
+        raw = open(dst, "rb").read()
+        for s in (b"aten::", b"sm90", b"ncclDevKernel", b"_LayerNormLinear", b"FusedRoPE", b"Optimizer", b"ProfilerStep", b"rf_id", b"op_schema", b"desc", b"cuda:nccl"):
+            assert s not in raw, s
+        first = True
+        for msg in CE.read_messages(dst):
+            if first:
+                first = False
+                assert {CE.attr(v)[0] for f, w, v in CE.fields(msg) if f == 2} <= set(scrub.META_ATTR_ALLOW)
+                continue
+            fl = CE.fields(msg)
+            typ = next(v for f, w, v in fl if f == 3)
+            names = {f for f, w, v in fl}
+            assert not names & {6, 9}, names                                  # no timestamps, no outputs
+            assert (8 in names) == (typ == 1)                                 # inputs only on the process-group table
+            assert {CE.attr(v)[0] for f, w, v in fl if f == 10} <= set(scrub.ATTR_ALLOW)
+        assert st.bytes_out < st.bytes_in // 2
+        # scrubbing a scrubbed file changes nothing
+        dst2 = os.path.join(tmp, "again.et")
+        scrub.scrub(dst, dst2)
+        assert open(dst, "rb").read() == open(dst2, "rb").read()
+        # the input is never overwritten, and a bad file is refused
+        try:
+            scrub.scrub(src, src)
+            assert False
+        except ValueError:
+            pass
+        bad = os.path.join(tmp, "bad.et")
+        open(bad, "wb").write(open(src, "rb").read()[:-5])
+        try:
+            scrub.scrub(bad, os.path.join(tmp, "o.et"))
+            assert False
+        except CE.ChakraError:
+            pass
+        assert not os.path.exists(os.path.join(tmp, "o.et"))
+
+
+def test_audit_finds_far_less_after_the_scrub_but_not_nothing():
+    import tempfile
+    from archaudit import scrub, scrubcli
+    with tempfile.TemporaryDirectory() as tmp:
+        src = _toy(tmp)
+        dst = os.path.join(tmp, "scrubbed.et")
+        scrub.scrub(src, dst)
+        rows = {r[0]: r for r in scrubcli.diff(scrubcli.ledger(src, 4), scrubcli.ledger(dst, 4))}
+        for item in ("attention heads", "key/value heads", "feed-forward width", "GPU architecture", "learning rate at each traced step", "dropout probability", "optimizer", "wall-clock of the traced step"):
+            assert rows[item][3] == "removed", item
+        for item in ("layers", "tensor / sequence parallel layout", "tokens per micro-batch (sequence length x micro-batch)", "micro-batches per step (so global batch with the data-parallel degree)"):
+            assert rows[item][3] == "still exposed" and rows[item][1] == rows[item][2], item     # sizes and order are what a simulator needs
+        assert rows["hidden size"][3] == "reduced"                                                # the embedding shape is gone: two readings remain
+
+
+def test_size_rounding_is_lossy_and_power_of_two_sizes_are_unchanged():
+    from archaudit import scrub
+    assert scrub.round_bits(4 << 20, 3) == 4 << 20 and scrub.round_bits(24 << 20, 2) == 24 << 20
+    assert scrub.round_bits(5 << 20, 2) != 5 << 20 and scrub.round_bits(7, 3) == 7

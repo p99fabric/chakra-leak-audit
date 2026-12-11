@@ -6,6 +6,8 @@ A Chakra execution trace records one training run: what each GPU computed, which
 
 Parts are marked `built`, `prototype` or `planned`. Anything marked `planned` does not exist yet.
 
+A scrub profile that removes most of what this reads out is described at the end (`python3 -m archaudit.scrubcli`).
+
 ## 1. Why it works
 
 A transformer with hidden size `h`, `L` layers, sequence length `s` and micro-batch `b` moves a predictable number of bytes per layer. Some dimensions never appear in a collective at all (feed-forward width, heads, vocabulary); those come from other fields of the trace, from the data-parallel gradient buffer, or stay ambiguous. The collectives a layer issues, their sizes and their order follow from the model and the parallel layout. So the trace can be solved for the model. No weights, data or source code are needed, and hashing kernel or module names does not help, because sizes and counts remain.
@@ -142,3 +144,44 @@ Tested, not argued. Scalar arguments of every operator are recorded in the file 
 | other recorded hyperparameters | exposed | dropout probability (GPT 0.1; Llama and Mixtral 0.0), attention dropout 0.0, attention softmax scale 0.088388 = 1/sqrt(128), causal mask, norm epsilon 1e-5. Floats keep six decimals (an epsilon of 1e-8 is lost). |
 | the data | not exposed | tensor contents are never recorded; only shapes. Token ids, documents, mixture and packing do not appear. |
 | the weights | not exposed | shapes only. Initialisation ops do not run inside a training step. |
+
+## A scrub profile: keep what a simulator reads, drop the rest (`built`)
+
+Most of what this repository reads out of a trace is not needed to simulate it. `archaudit/scrub.py` rewrites a `.et` file keeping only the fields a network or system simulator reads, and `archaudit.scrubcli` shows what the audit finds in the original and in the scrubbed copy.
+
+```
+python3 -m archaudit.scrubcli in.et out.et [--tp N] [--markdown report.md]
+python3 experiments/scrub_demo.py          # the synthetic example below, written to experiments/scrub_demo.md
+```
+
+**Kept** (the simulator view): node ids, types, control and data dependencies, durations, the communication attributes (collective type, size, process group, source, destination, tag, priority, involved dimensions), `is_cpu_op` and `stream`, and the process-group table reduced to group name, member ranks and size.
+
+**Removed**: operator and kernel names (each node is renamed to its type), the `inputs` and `outputs` of every operator (shapes, dtypes and scalar arguments), start timestamps, every attribute not listed above (`rf_id`, `fw_parent`, `scope`, `tid`, `op_schema` and the like), capture metadata (process id, wall-clock time, capture window), and the process-group descriptions and backend settings.
+
+**Check that it is the same trace to a simulator.** `sim_fingerprint` hashes what a simulator reads; the original and the scrubbed file give the same value, and a test asserts it. Durations are kept, so a simulator's compute and communication times are unchanged.
+
+### What it removes, on a synthetic example
+
+A made-up 8-layer grouped-query model at tensor-parallel 4 (`experiments/make_toy_trace.py`; no real trace is in this repository). The file shrinks to 35% of its size. Of the 50 items the audit finds in the original, **35 are removed**, 2 are less exact and **13 remain**:
+
+- Removed: attention heads, key/value heads, head size, feed-forward width, activation function, norm type, position encoding, sequence length and micro-batch size separately, vocabulary size and tokenizer family, GPU architecture, parameter count and its buffer check, dropout, label smoothing, optimizer, learning rate, betas and weight decay, when it was captured, step wall-clock, throughput, GPU-hours per trillion tokens, utilisation, profiler step.
+- Less exact: hidden size (the embedding shape is gone, so two readings remain, `1024` at 2 bytes or `512` at 4 bytes, and a catalog entry settles it only when the model is in it); global batch (the sequence count is lost).
+- Still exposed: model family, **layers**, **tensor-parallel layout**, **tokens per micro-batch**, **micro-batches per step**, recomputation, number of GPUs and which ranks share each group, data-parallel degree, GPU compute time and time in collectives, and the interconnect class of the tensor-parallel ranks.
+
+The full table is in `experiments/scrub_demo.md`.
+
+### What a scrub cannot remove
+
+A simulator needs the collectives: their type, size, order and group. Those alone give the layer count, the layout, the tokens per micro-batch and the number of micro-batches, and the hidden size up to the element-size ambiguity. The durations it needs give the interconnect class and the time split. So a scrubbed trace still tells a reader the depth and width of the model, how it was parallelised, and how fast the cluster ran it. It no longer tells them heads, feed-forward width, vocabulary, framework, optimizer, hyperparameters, the GPU generation or when it ran.
+
+### Lossy options, and why they do not help much
+
+`--size-bits N` rounds collective sizes to N significant bits; `--durations round` keeps two significant digits of each duration. Both change what a simulator computes, so they are off by default. Rounding sizes protects little: a message is tokens x hidden x bytes, which is a power of two or a small multiple of one for most models. Of the 63 models in `catalog/`, the exact size of one activation message (at sequence 8192) needs one significant bit for 33, two for 12 and three for 11; only 7 need more. Rounding to three bits therefore leaves 56 of 63 exact, and to two bits leaves 45 exact; going below that would change simulated volumes by tens of percent. The test `test_size_rounding_is_lossy_and_power_of_two_sizes_are_unchanged` pins the arithmetic.
+
+### What this does and does not show
+
+- It shows that the fields listed as removed carry the information the audit uses for those items, and that removing them leaves what a simulator reads unchanged. It does not show that a simulator needs nothing else: ASTRA-sim and similar tools may read fields this profile drops; check the one you use.
+- The toy trace is made up to contain the fields real PyTorch-derived traces carry. The scrub was also run on one real rank file held locally (next bullet).
+- On that real rank file (615 MB, 1.17 million nodes, one rank of a 16-GPU tensor-parallel set; the file is not in this repository and is not named): the scrubbed copy is 11% of the size, what a simulator reads is identical, and of the 59 items the audit found in the original **44 are removed, 3 are less exact and 12 remain**, the same ones as in the toy example. The GPU architecture, framework, optimizer, vocabulary, heads, feed-forward width, parameter count (to about 10%), compute rate, utilisation and step wall-clock are gone; layers, hidden size (two readings), tensor-parallel degree, tokens and micro-batches per step, and the interconnect class remain. The list of published architectures it could match grew from 2 to 5 candidates, because the catalog match now has fewer fields to rule entries out.
+- Nothing here hides the model from someone who also knows the cluster and the job's batch size and layout, or who can compare against a public model's collective sizes: the remaining items identify the model's depth and width closely enough to match a published architecture.
+
