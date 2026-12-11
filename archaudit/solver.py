@@ -216,25 +216,34 @@ def _solve_tpsp(tr, res):
 
 # ---------------------------------------------------------------- FSDP2
 
+def _fsdp_ratio_pairs(ev):
+    """An all-gather and a reduce-scatter in one group whose sizes differ by exactly the group size (equal dtypes) or twice it (bf16 gather, fp32 reduce)."""
+    ags = {(b, g) for k, b, g in ev if k == AG and g > 1}
+    rss = {(b, g) for k, b, g in ev if k == RS and g > 1}
+    return any(gr == g and b2 in (b1 * g, 2 * b1 * g) for b1, g in ags for b2, gr in rss)
+
+
 def _plausible_layers(P, limit=12):
-    """Architectures (h, heads, kv heads, ffn, gated) that give exactly P parameters per layer with head size 128 (or 64), RMSNorm, no biases."""
+    """Architectures (h, heads, kv heads, ffn, gated, norm convention) that give exactly P parameters per layer.
+    Assumptions, all stated in the report: no biases, head size 64 or 128, and either two RMSNorm weights per layer (2h) or two LayerNorms with bias (4h)."""
     out = []
-    for hd in (128, 64):
-        for h in range(512, 32769, 128):
-            nh = h // hd
-            if nh * hd != h:
-                continue
-            for ratio in (1, 2, 4, 8, 16):
-                if nh % ratio:
+    for norm_mult, norm_name in ((2, "2 norm vectors"), (4, "2 LayerNorms with bias")):
+        for hd in (128, 64):
+            for h in range(512, 32769, 128):
+                nh = h // hd
+                if nh * hd != h:
                     continue
-                kv = nh // ratio
-                attn = 2 * h * h + 2 * h * kv * hd
-                for gated, m in ((True, 3), (False, 2)):
-                    rest = P - attn - 2 * h
-                    if rest > 0 and rest % (m * h) == 0:
-                        f = rest // (m * h)
-                        if 1.5 <= f / h <= 6:
-                            out.append({"hidden": h, "heads": nh, "kv_heads": kv, "head_dim": hd, "ffn": f, "gated": gated})
+                for ratio in (1, 2, 4, 8, 16):
+                    if nh % ratio:
+                        continue
+                    kv = nh // ratio
+                    attn = 2 * h * h + 2 * h * kv * hd
+                    for gated, m in ((True, 3), (False, 2)):
+                        rest = P - attn - norm_mult * h
+                        if rest > 0 and rest % (m * h) == 0:
+                            f = rest // (m * h)
+                            if 1.5 <= f / h <= 6:
+                                out.append({"hidden": h, "heads": nh, "kv_heads": kv, "head_dim": hd, "ffn": f, "gated": gated, "norms": norm_name})
     out.sort(key=lambda a: (abs(a["ffn"] / a["hidden"] - 3.5), -a["head_dim"]))
     return out[:limit], len(out)
 
@@ -244,18 +253,28 @@ def _solve_fsdp(tr, res):
     w = Counter(g for k, b, g in ev if k in (AG, RS) and g > 1).most_common(1)[0][0]
     res["layout"]["fsdp"] = _f(True, "derived", "a run of three or more equal-size all-gathers (one per layer) with no reduce-scatter between them")
     res["layout"]["shard_group"] = _f(w, "exact", f"all-gather / reduce-scatter group of {w}")
-    sig = [(k, b, g) for k, b, g in ev]
-    per = _period(sig)
-    block = ev[per[2]:per[2] + per[0]] if per else ev
-    steps = per[1] if per else 1
-    res["layout"]["steps"] = _f(steps, "derived", "repeats of the collective sequence" if per else "no repeat found: one step assumed")
-    ag = Counter(b for k, b, g in block if k == AG and g == w)
-    rs = Counter(b for k, b, g in block if k == RS and g == w)
-    layer_ag, n_ag = ag.most_common(1)[0]
-    # per-layer reduce-scatters: the dominant reduce-scatter size
-    layer_rs, n_rs = rs.most_common(1)[0] if rs else (None, 0)
-    L = n_rs
-    res["fields"]["layers"] = _f(L, "derived" if L else "unknown", f"{n_rs} reduce-scatters of the layer-sized gradient buffer in one step (one per layer); torchtitan-style one FSDP unit per layer assumed")
+    ag_all = Counter(b for k, b, g in ev if k == AG and g == w)
+    rs_all = Counter(b for k, b, g in ev if k == RS and g == w)
+    first = next(e for e in ev if e[0] == AG and e[2] == w)
+    layer_ag, n_ag = max(((b, n) for b, n in ag_all.items() if b != first[1] or len(ag_all) == 1), key=lambda x: x[1])
+    layer_rs, n_rs = rs_all.most_common(1)[0] if rs_all else (None, 0)
+    # forward passes: the first unit (embedding / root) is gathered once per forward pass
+    M = ag_all[first[1]] if first[1] != layer_ag else None
+    L = None
+    grouped = n_ag < 3 * (M or 1)
+    if grouped:
+        L, M, lev = None, M or 1, (f"only {n_ag} layer-sized all-gather(s): fewer than three equal units, so layers cannot be told from FSDP units that group several layers")
+    elif M and n_ag % M == 0:
+        x = n_ag // M          # layer-sized gathers per forward pass: L forward + L-1 backward (last layer stays unsharded), or 2L (every layer resharded)
+        L = (x + 1) // 2 if x % 2 == 1 else x // 2
+        lev = f"{n_ag} layer-sized all-gathers over {M} forward pass(es) = {x} per pass = " + ("2 x layers - 1 (the last layer stays unsharded after the forward pass)" if x % 2 == 1 else "2 x layers (every layer resharded)")
+    elif n_rs:
+        L, M, lev = n_rs, 1, f"{n_rs} reduce-scatters of the layer-sized gradient buffer, one pass assumed"
+    res["layout"]["forward_passes"] = _f(M, "derived", "the first FSDP unit is all-gathered once per forward pass")
+    if n_rs and L:
+        res["layout"]["gradient_syncs"] = _f(n_rs // L if n_rs % L == 0 else None, "derived", f"{n_rs} layer-sized reduce-scatters / {L} layers (fewer syncs than passes means gradient accumulation without sync)")
+    res["fields"]["layers"] = _f(L, "derived" if L else "ambiguous", lev + ("; one FSDP unit per layer assumed" if L else ""))
+    res["fields"]["fsdp_units_hint"] = _f(None, "ambiguous", "if the job groups layers into one FSDP unit (torchtitan can), the count above is the number of units and the per-unit size is a multiple of one layer") if L else _f(None, "ambiguous", "unit sizes do not repeat enough to read")
     if layer_rs:
         ratio = layer_rs / layer_ag
         if abs(ratio - 2 * w) < 1e-6:
@@ -278,8 +297,8 @@ def _solve_fsdp(tr, res):
         res["_fsdp"] = {"w": w, "L": L, "params_per_layer": pl, "layer_ag": layer_ag}
         P = pl[opts[0]]
         fam, total = _plausible_layers(P)
-        res["fields"]["layer_shapes"] = _f(None, "ambiguous" if total != 1 else "derived", f"{total} (hidden, heads, kv heads, ffn) combinations with head size 128 or 64, RMSNorm and no biases give exactly {P} parameters per layer; the closest to a typical ffn/hidden ratio are listed", values=fam)
-    other_ag = sorted(((b, n) for b, n in ag.items() if b != layer_ag), key=lambda x: -x[0])
+        res["fields"]["layer_shapes"] = _f(None, "ambiguous" if total != 1 else "derived", f"{total} (hidden, heads, kv heads, ffn) combinations (no biases, head size 64 or 128, two norm conventions) give exactly {P} parameters per layer. This is a weak constraint: a layer's parameter count does not fix its shape, and a QK-norm or other extra parameters would shift every entry. The closest to a typical ffn/hidden ratio are listed", values=fam)
+    other_ag = sorted(((b, n) for b, n in ag_all.items() if b != layer_ag), key=lambda x: -x[0])
     if other_ag:
         res["fields"]["other_fsdp_units"] = _f(None, "exact", "all-gathers of other sizes (embedding, output layer, norm): " + ", ".join(f"{b} B x{n}" for b, n in other_ag[:4]), values=[{"bytes": b, "count": n} for b, n in other_ag[:4]])
         res["_fsdp"]["other_ag"] = other_ag
@@ -381,6 +400,10 @@ def solve(tr, models=None):
     elif pairs >= 4:
         res["family"].append("tensor_parallel_sequence_parallel")
         _solve_tpsp(tr, res)
+    elif _fsdp_ratio_pairs(ev):
+        res["family"].append("fsdp2")
+        res["notes"].append("recognised as FSDP from the all-gather / reduce-scatter size ratio alone (fewer than three equal all-gathers in a row)")
+        _solve_fsdp(tr, res)
     else:
         big = Counter((k, b, g) for k, b, g in ev).most_common(3)
         res["unsupported"].append("not recognised as a transformer training trace (no tensor-parallel/sequence-parallel pairs and no per-layer FSDP all-gathers)")

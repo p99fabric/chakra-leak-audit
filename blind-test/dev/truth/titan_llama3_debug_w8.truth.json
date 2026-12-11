@@ -1,0 +1,29 @@
+{
+ "id": "titan_llama3_debug_w8",
+ "tier": "F",
+ "framework": "torchtitan 7840219526de (FSDP2, fake process group)",
+ "model": {
+  "name": "Llama 3 debugmodel (torchtitan)",
+  "layers": 6,
+  "hidden": 256,
+  "seq": 256,
+  "micro_batch": 1,
+  "vocab": 2048,
+  "ffn": 768,
+  "heads": 16,
+  "kv_heads": 16,
+  "experts": 0,
+  "gated_mlp": true,
+  "dtype_bytes": 2
+ },
+ "layout": {
+  "tp": 1,
+  "pp": 1,
+  "dp": 8,
+  "sequence_parallel": false,
+  "fsdp": true,
+  "microbatches": 1,
+  "world": 8
+ },
+ "run_notes": "torchtitan FSDP2 over all 8 ranks (data_parallel_shard_degree=-1, no tensor/pipeline parallel); one training step = one micro-batch; recipe 'llama3_debug_sdpa' run at 256 tokens per micro-batch per rank; parameter all-gathers are bf16 (shard elements x 2 bytes) and gradient reduce-scatters are fp32 (x 4): torchtitan's default mixed precision; dtype_bytes is the all-gather dtype; sequence_parallel is false in the truth because tp=1 (the recipe's flag has no effect); events converted from an earlier recording made with the same launcher and recipe, not re-run for this set (see --verify)"
+}

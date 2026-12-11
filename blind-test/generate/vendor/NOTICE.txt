@@ -1,0 +1,12 @@
+Vendored, unmodified copies (byte-identical at copy time, 2026-12-11) of recording
+launchers that live in a separate local repository (a separate repository, commit 44e98bb):
+
+  megatron/dry_run.py      <- scripts/megatron_mock/dry_run.py
+  megatron/megatron_dry.py <- scripts/megatron_mock/megatron_dry.py  (import helper that dry_run.py needs)
+  titan/titan_run.py       <- scripts/fsdp_mock/titan_run.py
+  titan/titan_recipes.py   <- scripts/fsdp_mock/titan_recipes.py
+
+They run the real frameworks (megatron-core 0.20.0, torchtitan) on a CPU under PyTorch's
+fake process group and record (kind, per-rank input bytes, group size) at the
+torch.distributed call sites. They are not edited here; the case generators call them as
+subprocesses. Megatron-core and torchtitan keep their own licenses (Apache-2.0 and BSD-3).

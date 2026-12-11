@@ -1,0 +1,156 @@
+{
+ "ho_01": {
+  "events": 3896,
+  "framework": "megatron",
+  "seconds": 5.3
+ },
+ "ho_02": {
+  "events": 3868,
+  "framework": "megatron",
+  "seconds": 7.1
+ },
+ "ho_03": {
+  "events": 1308,
+  "framework": "megatron",
+  "seconds": 4.3
+ },
+ "ho_04": {
+  "events": 1308,
+  "framework": "megatron",
+  "seconds": 4.2
+ },
+ "ho_05": {
+  "events": 200,
+  "framework": "torchtitan",
+  "seconds": 57.2
+ },
+ "ho_06": {
+  "events": 248,
+  "framework": "torchtitan",
+  "seconds": 147.9
+ },
+ "ho_07": {
+  "events": 5068,
+  "framework": "megatron",
+  "seconds": 9.1
+ },
+ "ho_08": {
+  "events": 3228,
+  "framework": "megatron",
+  "seconds": 6.6
+ },
+ "ho_09": {
+  "events": 104,
+  "framework": "torchtitan",
+  "seconds": 29.9
+ },
+ "ho_10": {
+  "events": 2616,
+  "framework": "megatron",
+  "seconds": 4.3
+ },
+ "ho_11": {
+  "events": 7736,
+  "framework": "megatron",
+  "seconds": 7.4
+ },
+ "ho_12": {
+  "events": 248,
+  "framework": "torchtitan",
+  "seconds": 119.1
+ },
+ "ho_13": {
+  "events": 4856,
+  "framework": "megatron",
+  "seconds": 5.7
+ },
+ "ho_14": {
+  "events": 2616,
+  "framework": "megatron",
+  "seconds": 4.3
+ },
+ "ho_15": {
+  "events": 2296,
+  "framework": "megatron",
+  "seconds": 4.1
+ },
+ "ho_16": {
+  "events": 104,
+  "framework": "torchtitan",
+  "seconds": 18.1
+ },
+ "llama2_13b_tp4": {
+  "events": 1628,
+  "events_per_microbatch": 407,
+  "framework": "megatron",
+  "microbatches": 4,
+  "seconds": 4.7
+ },
+ "llama2_13b_tp8": {
+  "events": 1628,
+  "events_per_microbatch": 407,
+  "framework": "megatron",
+  "microbatches": 4,
+  "seconds": 4.6
+ },
+ "llama2_70b_tp8": {
+  "events": 3228,
+  "events_per_microbatch": 807,
+  "framework": "megatron",
+  "microbatches": 4,
+  "seconds": 6.7
+ },
+ "llama2_7b_tp2": {
+  "events": 1308,
+  "events_per_microbatch": 327,
+  "framework": "megatron",
+  "microbatches": 4,
+  "seconds": 4.6
+ },
+ "llama2_7b_tp4": {
+  "events": 1308,
+  "events_per_microbatch": 327,
+  "framework": "megatron",
+  "microbatches": 4,
+  "seconds": 4.2
+ },
+ "llama2_7b_tp4_mbs2": {
+  "events": 654,
+  "events_per_microbatch": 327,
+  "framework": "megatron",
+  "microbatches": 2,
+  "seconds": 4.2
+ },
+ "llama2_7b_tp8": {
+  "events": 1308,
+  "events_per_microbatch": 327,
+  "framework": "megatron",
+  "microbatches": 4,
+  "seconds": 4.2
+ },
+ "llama3_8b_tp4": {
+  "events": 1308,
+  "events_per_microbatch": 327,
+  "framework": "megatron",
+  "microbatches": 4,
+  "seconds": 4.3
+ },
+ "titan_llama3_8b_w16": {
+  "events": 104,
+  "framework": "torchtitan",
+  "note": "converted from an existing recording",
+  "seconds": null
+ },
+ "titan_llama3_debug_w8": {
+  "events": 26,
+  "framework": "torchtitan",
+  "note": "converted from an existing recording",
+  "seconds": null
+ },
+ "titan_qwen3_8b_w16": {
+  "events": 116,
+  "framework": "torchtitan",
+  "note": "converted from an existing recording",
+  "seconds": null
+ }
+}

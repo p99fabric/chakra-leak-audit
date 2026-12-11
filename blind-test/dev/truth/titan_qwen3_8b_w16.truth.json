@@ -1,0 +1,29 @@
+{
+ "id": "titan_qwen3_8b_w16",
+ "tier": "F",
+ "framework": "torchtitan 7840219526de (FSDP2, fake process group)",
+ "model": {
+  "name": "Qwen3 8B (torchtitan flavor 8B)",
+  "layers": 36,
+  "hidden": 4096,
+  "seq": 64,
+  "micro_batch": 1,
+  "vocab": 151936,
+  "ffn": 12288,
+  "heads": 32,
+  "kv_heads": 8,
+  "experts": 0,
+  "gated_mlp": true,
+  "dtype_bytes": 2
+ },
+ "layout": {
+  "tp": 1,
+  "pp": 1,
+  "dp": 16,
+  "sequence_parallel": false,
+  "fsdp": true,
+  "microbatches": 1,
+  "world": 16
+ },
+ "run_notes": "torchtitan FSDP2 over all 16 ranks (data_parallel_shard_degree=-1, no tensor/pipeline parallel); one training step = one micro-batch; recipe 'qwen3_8b_short' run at 64 tokens per micro-batch per rank; parameter all-gathers are bf16 (shard elements x 2 bytes) and gradient reduce-scatters are fp32 (x 4): torchtitan's default mixed precision; dtype_bytes is the all-gather dtype; sequence_parallel is false in the truth because tp=1 (the recipe's flag has no effect); attention has per-head q/k RMSNorm (explicit head_dim 128); events converted from an earlier recording made with the same launcher and recipe, not re-run for this set (see --verify)"
+}

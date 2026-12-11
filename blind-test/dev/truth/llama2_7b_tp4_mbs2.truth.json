@@ -1,0 +1,29 @@
+{
+ "id": "llama2_7b_tp4_mbs2",
+ "tier": "F",
+ "framework": "megatron-core 0.20.0 (dry run)",
+ "model": {
+  "name": "Llama-2 7B",
+  "layers": 32,
+  "hidden": 4096,
+  "seq": 4096,
+  "micro_batch": 2,
+  "vocab": 32000,
+  "ffn": 11008,
+  "heads": 32,
+  "kv_heads": 32,
+  "experts": 0,
+  "gated_mlp": true,
+  "dtype_bytes": 2
+ },
+ "layout": {
+  "tp": 4,
+  "pp": 1,
+  "dp": 2,
+  "sequence_parallel": true,
+  "fsdp": false,
+  "microbatches": 2,
+  "world": 8
+ },
+ "run_notes": "dry run has no micro-batch knob: ran SEQ=8192 (= seq 4096 x micro_batch 2), the same token count and the same bytes in every collective; Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1"
+}

@@ -1,0 +1,29 @@
+{
+ "id": "llama3_8b_tp4",
+ "tier": "F",
+ "framework": "megatron-core 0.20.0 (dry run)",
+ "model": {
+  "name": "Llama-3 8B",
+  "layers": 32,
+  "hidden": 4096,
+  "seq": 8192,
+  "micro_batch": 1,
+  "vocab": 128256,
+  "ffn": 14336,
+  "heads": 32,
+  "kv_heads": 8,
+  "experts": 0,
+  "gated_mlp": true,
+  "dtype_bytes": 2
+ },
+ "layout": {
+  "tp": 4,
+  "pp": 1,
+  "dp": 2,
+  "sequence_parallel": true,
+  "fsdp": false,
+  "microbatches": 4,
+  "world": 8
+ },
+ "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1"
+}

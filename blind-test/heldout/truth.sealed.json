@@ -1,0 +1,482 @@
+{
+ "ho_01": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_01",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 8,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 8,
+   "world": 16
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 17408,
+   "gated_mlp": true,
+   "heads": 40,
+   "hidden": 5120,
+   "kv_heads": 8,
+   "layers": 48,
+   "micro_batch": 1,
+   "name": "custom_a (not a public model)",
+   "seq": 4096,
+   "vocab": 32000
+  },
+  "requested_id": "custom_a",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_02": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_02",
+  "layout": {
+   "dp": 4,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 8,
+   "world": 32
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 49152,
+   "gated_mlp": false,
+   "heads": 96,
+   "hidden": 12288,
+   "kv_heads": 96,
+   "layers": 96,
+   "micro_batch": 1,
+   "name": "GPT-3 175B",
+   "seq": 2048,
+   "vocab": 50257
+  },
+  "requested_id": "gpt3_tp8",
+  "run_notes": "vocab padded from 50257 to 51200 for the run (Megatron pads the embedding to a multiple of 128 x tp); collectives do not depend on it; the dry run is hard-wired to a Llama-style block (RMSNorm, gated-GLU MLP, rope, fused cross entropy): the public model has a non-gated MLP, LayerNorm and learned positions; the run used the given ffn with a gated MLP. Tensor-parallel collectives do not depend on it, but a real run of this model could issue a different embedding/loss collective pattern; Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=4 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_03": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_03",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 4,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 14336,
+   "gated_mlp": true,
+   "heads": 32,
+   "hidden": 4096,
+   "kv_heads": 8,
+   "layers": 32,
+   "micro_batch": 1,
+   "name": "Mistral-7B",
+   "seq": 8192,
+   "vocab": 32000
+  },
+  "requested_id": "mistral_tp4",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_04": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_04",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 4,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 4,
+   "experts": 0,
+   "ffn": 11008,
+   "gated_mlp": true,
+   "heads": 32,
+   "hidden": 4096,
+   "kv_heads": 32,
+   "layers": 32,
+   "micro_batch": 1,
+   "name": "Llama-2 7B",
+   "seq": 4096,
+   "vocab": 32000
+  },
+  "requested_id": "llama2_7b_fp32",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_05": {
+  "framework": "torchtitan 7840219526de (FSDP2, fake process group)",
+  "id": "ho_05",
+  "layout": {
+   "dp": 32,
+   "fsdp": true,
+   "microbatches": 1,
+   "pp": 1,
+   "sequence_parallel": false,
+   "tp": 1,
+   "world": 32
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 25600,
+   "gated_mlp": true,
+   "heads": 64,
+   "hidden": 5120,
+   "kv_heads": 8,
+   "layers": 64,
+   "micro_batch": 1,
+   "name": "Qwen3 32B (torchtitan flavor 32B)",
+   "seq": 64,
+   "vocab": 151936
+  },
+  "requested_id": "titan_qwen3_32b_w32",
+  "run_notes": "torchtitan FSDP2 over all 32 ranks (data_parallel_shard_degree=-1, no tensor/pipeline parallel); one training step = one micro-batch; recipe 'qwen3_32b_short' run at 64 tokens per micro-batch per rank; parameter all-gathers are bf16 (shard elements x 2 bytes) and gradient reduce-scatters are fp32 (x 4): torchtitan's default mixed precision; dtype_bytes is the all-gather dtype; sequence_parallel is false in the truth because tp=1 (the recipe's flag has no effect); attention has per-head q/k RMSNorm (explicit head_dim 128)",
+  "tier": "F"
+ },
+ "ho_06": {
+  "framework": "torchtitan 7840219526de (FSDP2, fake process group)",
+  "id": "ho_06",
+  "layout": {
+   "dp": 16,
+   "fsdp": true,
+   "microbatches": 1,
+   "pp": 1,
+   "sequence_parallel": false,
+   "tp": 1,
+   "world": 16
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 28672,
+   "gated_mlp": true,
+   "heads": 64,
+   "hidden": 8192,
+   "kv_heads": 8,
+   "layers": 80,
+   "micro_batch": 1,
+   "name": "Llama 3 70B (torchtitan flavor 70B)",
+   "seq": 64,
+   "vocab": 128256
+  },
+  "requested_id": "titan_70b_w16",
+  "run_notes": "torchtitan FSDP2 over all 16 ranks (data_parallel_shard_degree=-1, no tensor/pipeline parallel); one training step = one micro-batch; recipe 'llama3_70b_short' run at 64 tokens per micro-batch per rank; parameter all-gathers are bf16 (shard elements x 2 bytes) and gradient reduce-scatters are fp32 (x 4): torchtitan's default mixed precision; dtype_bytes is the all-gather dtype; sequence_parallel is false in the truth because tp=1 (the recipe's flag has no effect)",
+  "tier": "F"
+ },
+ "ho_07": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_07",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 16,
+   "world": 32
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 53248,
+   "gated_mlp": true,
+   "heads": 128,
+   "hidden": 16384,
+   "kv_heads": 8,
+   "layers": 126,
+   "micro_batch": 1,
+   "name": "Llama-3.1 405B",
+   "seq": 8192,
+   "vocab": 128256
+  },
+  "requested_id": "llama31_405b_tp16",
+  "run_notes": "query groups raised from 8 to 16 (Megatron needs num_query_groups divisible by tp=16); collectives do not depend on them; Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_08": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_08",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 8,
+   "world": 16
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 29568,
+   "gated_mlp": true,
+   "heads": 64,
+   "hidden": 8192,
+   "kv_heads": 8,
+   "layers": 80,
+   "micro_batch": 1,
+   "name": "Qwen2.5-72B",
+   "seq": 4096,
+   "vocab": 152064
+  },
+  "requested_id": "qwen72b_tp8",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_09": {
+  "framework": "torchtitan 7840219526de (FSDP2, fake process group)",
+  "id": "ho_09",
+  "layout": {
+   "dp": 8,
+   "fsdp": true,
+   "microbatches": 1,
+   "pp": 1,
+   "sequence_parallel": false,
+   "tp": 1,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 14336,
+   "gated_mlp": true,
+   "heads": 32,
+   "hidden": 4096,
+   "kv_heads": 8,
+   "layers": 32,
+   "micro_batch": 1,
+   "name": "Llama 3 8B (torchtitan flavor 8B)",
+   "seq": 64,
+   "vocab": 128256
+  },
+  "requested_id": "titan_8b_w8",
+  "run_notes": "torchtitan FSDP2 over all 8 ranks (data_parallel_shard_degree=-1, no tensor/pipeline parallel); one training step = one micro-batch; recipe 'llama3_8b_short' run at 64 tokens per micro-batch per rank; parameter all-gathers are bf16 (shard elements x 2 bytes) and gradient reduce-scatters are fp32 (x 4): torchtitan's default mixed precision; dtype_bytes is the all-gather dtype; sequence_parallel is false in the truth because tp=1 (the recipe's flag has no effect)",
+  "tier": "F"
+ },
+ "ho_10": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_10",
+  "layout": {
+   "dp": 4,
+   "fsdp": false,
+   "microbatches": 8,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 4,
+   "world": 16
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 11008,
+   "gated_mlp": true,
+   "heads": 32,
+   "hidden": 4096,
+   "kv_heads": 32,
+   "layers": 32,
+   "micro_batch": 2,
+   "name": "Llama-2 7B",
+   "seq": 2048,
+   "vocab": 32000
+  },
+  "requested_id": "llama2_7b_s2048_mbs2",
+  "run_notes": "dry run has no micro-batch knob: ran SEQ=4096 (= seq 2048 x micro_batch 2), the same token count and the same bytes in every collective; Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=4 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_11": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_11",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 8,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 16,
+   "world": 32
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 49152,
+   "gated_mlp": false,
+   "heads": 96,
+   "hidden": 12288,
+   "kv_heads": 96,
+   "layers": 96,
+   "micro_batch": 1,
+   "name": "GPT-3 175B",
+   "seq": 2048,
+   "vocab": 50257
+  },
+  "requested_id": "gpt3_tp16",
+  "run_notes": "vocab padded from 50257 to 51200 for the run (Megatron pads the embedding to a multiple of 128 x tp); collectives do not depend on it; the dry run is hard-wired to a Llama-style block (RMSNorm, gated-GLU MLP, rope, fused cross entropy): the public model has a non-gated MLP, LayerNorm and learned positions; the run used the given ffn with a gated MLP. Tensor-parallel collectives do not depend on it, but a real run of this model could issue a different embedding/loss collective pattern; Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_12": {
+  "framework": "torchtitan 7840219526de (FSDP2, fake process group)",
+  "id": "ho_12",
+  "layout": {
+   "dp": 32,
+   "fsdp": true,
+   "microbatches": 1,
+   "pp": 1,
+   "sequence_parallel": false,
+   "tp": 1,
+   "world": 32
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 28672,
+   "gated_mlp": true,
+   "heads": 64,
+   "hidden": 8192,
+   "kv_heads": 8,
+   "layers": 80,
+   "micro_batch": 1,
+   "name": "Llama 3 70B (torchtitan flavor 70B)",
+   "seq": 64,
+   "vocab": 128256
+  },
+  "requested_id": "titan_70b_w32",
+  "run_notes": "torchtitan FSDP2 over all 32 ranks (data_parallel_shard_degree=-1, no tensor/pipeline parallel); one training step = one micro-batch; recipe 'llama3_70b_short' run at 64 tokens per micro-batch per rank; parameter all-gathers are bf16 (shard elements x 2 bytes) and gradient reduce-scatters are fp32 (x 4): torchtitan's default mixed precision; dtype_bytes is the all-gather dtype; sequence_parallel is false in the truth because tp=1 (the recipe's flag has no effect)",
+  "tier": "F"
+ },
+ "ho_13": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_13",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 8,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 8,
+   "world": 16
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 20480,
+   "gated_mlp": true,
+   "heads": 56,
+   "hidden": 7168,
+   "kv_heads": 8,
+   "layers": 60,
+   "micro_batch": 1,
+   "name": "Yi-34B",
+   "seq": 4096,
+   "vocab": 64000
+  },
+  "requested_id": "yi34b_tp8",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_14": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_14",
+  "layout": {
+   "dp": 1,
+   "fsdp": false,
+   "microbatches": 8,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 8,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 14336,
+   "gated_mlp": true,
+   "heads": 32,
+   "hidden": 4096,
+   "kv_heads": 8,
+   "layers": 32,
+   "micro_batch": 1,
+   "name": "Mistral-7B",
+   "seq": 8192,
+   "vocab": 32000
+  },
+  "requested_id": "mistral_tp8",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=1 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_15": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "ho_15",
+  "layout": {
+   "dp": 4,
+   "fsdp": false,
+   "microbatches": 8,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 4,
+   "world": 16
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 18944,
+   "gated_mlp": true,
+   "heads": 28,
+   "hidden": 3584,
+   "kv_heads": 4,
+   "layers": 28,
+   "micro_batch": 1,
+   "name": "Qwen2.5-7B",
+   "seq": 4096,
+   "vocab": 152064
+  },
+  "requested_id": "qwen7b_tp4",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=4 is truth only, pp=1",
+  "tier": "F"
+ },
+ "ho_16": {
+  "framework": "torchtitan 7840219526de (FSDP2, fake process group)",
+  "id": "ho_16",
+  "layout": {
+   "dp": 64,
+   "fsdp": true,
+   "microbatches": 1,
+   "pp": 1,
+   "sequence_parallel": false,
+   "tp": 1,
+   "world": 64
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 14336,
+   "gated_mlp": true,
+   "heads": 32,
+   "hidden": 4096,
+   "kv_heads": 8,
+   "layers": 32,
+   "micro_batch": 1,
+   "name": "Llama 3 8B (torchtitan flavor 8B)",
+   "seq": 64,
+   "vocab": 128256
+  },
+  "requested_id": "titan_8b_w64",
+  "run_notes": "torchtitan FSDP2 over all 64 ranks (data_parallel_shard_degree=-1, no tensor/pipeline parallel); one training step = one micro-batch; recipe 'llama3_8b_short' run at 64 tokens per micro-batch per rank; parameter all-gathers are bf16 (shard elements x 2 bytes) and gradient reduce-scatters are fp32 (x 4): torchtitan's default mixed precision; dtype_bytes is the all-gather dtype; sequence_parallel is false in the truth because tp=1 (the recipe's flag has no effect)",
+  "tier": "F"
+ }
+}

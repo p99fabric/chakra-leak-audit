@@ -27,9 +27,16 @@ def main(d):
         got = {"layers": f.get("layers", {}).get("value"), "hidden": f.get("hidden", {}).get("value"),
                "tp": L.get("tp", {}).get("value"), "microbatches": L.get("microbatches", {}).get("value")}
         want = {"layers": t["model"]["layers"], "hidden": t["model"]["hidden"], "tp": t["layout"]["tp"], "microbatches": t["layout"]["microbatches"]}
+        fsdp_truth = bool(t["layout"].get("fsdp"))
+        if fsdp_truth:                                   # tensor parallelism and hidden size are not read from an FSDP trace; micro-batches = forward passes
+            got["microbatches"] = L.get("forward_passes", {}).get("value")
+            got["tp"] = 1 if "fsdp2" in r["family"] else got["tp"]
         status = {k: ("not answered" if got[k] is None else "right" if got[k] == want[k] else "WRONG") for k in want}
+        if fsdp_truth and "fsdp2" not in r["family"]:
+            status["family"] = "WRONG"
+        elif not fsdp_truth and "fsdp2" in r["family"]:
+            status["family"] = "WRONG"
         names = [c["name"] for c in r["candidates"]]
-        arch = tuple(want[k] for k in ())  # placeholder: truth model matched by dims below
         inside = any(c["dims"]["layers"] == t["model"]["layers"] and c["dims"]["hidden"] == t["model"]["hidden"] and
                      (not t["model"].get("ffn") or c["dims"]["ffn"] == t["model"]["ffn"]) and
                      (not t["model"].get("kv_heads") or c["dims"]["kv_heads"] == t["model"]["kv_heads"]) for c in r["candidates"])
