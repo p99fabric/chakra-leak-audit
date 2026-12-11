@@ -1,86 +1,78 @@
-# What does a Chakra trace give away? (working title)
+# Finding a model's architecture from a Chakra trace (working title)
 
 DRAFT. Not published. Names, license and wording are open (see `DRAFT_NOTES.md`).
 
-A Chakra execution trace is a record of one training run: what each GPU computed, which collectives it joined, how big the messages were, and in what order. People share traces so that simulators and benchmarks can use them. This repo shows that **the trace gives away the model's architecture**, how to measure how much, and what you can do about it.
+A Chakra execution trace records one training run: what each GPU computed, which collectives it joined, how large the messages were, and in what order. This repo shows how to work backwards from that record to the model that produced it, and how well that works.
 
-Status of each part of this repo is marked `built`, `prototype` or `planned`. Anything marked `planned` does not exist yet.
+Parts are marked `built`, `prototype` or `planned`. Anything marked `planned` does not exist yet.
 
-## 1. What leaks
+## 1. Why it works
 
-Message sizes and collective counts are physics. A model with hidden size `h`, `L` layers and sequence length `s` moves a predictable number of bytes per layer, so the trace can be solved backwards.
+A transformer with hidden size `h`, `L` layers, sequence length `s` and micro-batch `b` moves a predictable number of bytes per layer. The collectives a layer issues, their sizes and their order follow from the model and the parallel layout. So the trace can be solved for the model. No weights, data or source code are needed, and hashing kernel or module names does not help, because sizes and counts remain.
 
-A worked example on the public Llama-3 70B model, from a 16-rank trace (tensor parallel 16, sequence parallel), done by hand: `prototype`
+## 2. How to read the architecture out
 
-| Fact recovered | From | Value |
+| Step | What the trace gives | What it tells you |
 |---|---|---|
-| Layers | 161 reduce-scatters per micro-batch = 2 x layers + 1 | 80 |
+| 1. Layout | Group sizes, and which collective types appear | Tensor, pipeline and data parallel degrees. All-gather plus reduce-scatter in a tensor group means sequence parallelism; all-to-all means expert parallelism; point-to-point means pipeline stages; a reduce-scatter and all-gather pair per layer across the data-parallel group means FSDP |
+| 2. Repeating block | The collective sequence is one block repeated | The block is the layer; the repetitions around it are micro-batches. Period detection finds the boundary |
+| 3. Layers | Collectives per block and per micro-batch | Layer count. Example: 161 reduce-scatters per micro-batch = 2 x layers + 1 |
+| 4. Hidden size and tokens | Message size = tokens x hidden x bytes per element; loss all-reduces carry the token count | Hidden size and sequence length x micro-batch |
+| 5. Vocabulary | The embedding and output-layer messages | Vocabulary size (shard size x tensor-parallel degree) |
+| 6. Parameters | The gradient buffer reduced across the data-parallel group; the all-reduce of replicated norm weights | Total parameter count; (2 x layers x hidden + hidden) x 4 bytes matches the norm all-reduce exactly when the dimensions are right |
+| 7. Expert structure | All-to-all sizes = tokens x hidden x top-k / expert-parallel degree | Top-k and expert-parallel degree; the number of experts is only partly constrained |
+| 8. Kernel names and durations | Kernel names such as fused attention or GEMM variants; time per kernel | Attention type, precision, and the feed-forward and attention split as constraints |
+
+Worked example, by hand, on the public Llama-3 70B model from a 16-rank trace (tensor parallel 16, sequence parallel): `prototype`
+
+| Recovered | From | Value |
+|---|---|---|
+| Layers | 161 reduce-scatters per micro-batch | 80 |
 | Hidden size | a 128 MiB reduce-scatter = sequence 8,192 x hidden x 2 bytes | 8,192 |
-| Vocabulary | the output-layer message, shard 8,064 x 16 ranks | 129,024 |
-| Micro-batches | repetitions of the repeating block | 32 |
-| Norm parameter count | the closing all-reduce, (2 x layers x hidden + hidden) x 4 bytes | matches to the byte |
+| Vocabulary | output-layer shard 8,064 x 16 ranks | 129,024 |
+| Micro-batches | repetitions of the block | 32 |
+| Norm parameters | closing all-reduce = (2 x 80 x 8,192 + 8,192) x 4 bytes | matches to the byte |
 
-None of this needs the weights, the data or the source code. Hashing kernel and module names does not help, because the sizes and counts remain. Bucketing sizes helps only if the buckets are coarse enough to blur the dimensions, which also removes what the trace was shared for.
+A second public model, Mixtral-8x22B (32 ranks, tensor parallel 4, expert parallel 8), has a 793-collective micro-batch that was decoded the same way: 3,177 of 3,180 collectives match a generator built from the architecture; the three that differ are data-parallel events 0.088% off in size, unexplained. `prototype`
 
-What is harder to read, and where the trace stays ambiguous: how the parameters split between attention and the feed-forward layer when grouped-query attention is in play, and expert counts in mixture-of-experts models. The tool (below) says which fields are exact, derived or ambiguous.
+### What stays ambiguous
 
-The `planned` tool in this repo takes a trace and outputs a ranked list of likely architectures, each field marked exact, derived or ambiguous, scored against a catalog of public models. It is checked with a blind test on traces from public models only. `planned`
+The tool must say so rather than guess. Examples: how parameters split between attention and the feed-forward layer when grouped-query attention is used (several combinations give the same totals); the number of experts; whether a model has tied embeddings; anything the framework hides behind a fused kernel. Each recovered field is marked **exact** (determined by the numbers), **derived** (determined given a stated assumption) or **ambiguous** (several values fit, listed).
 
-## 2. Defenses that need no product
+## 3. The tool and how it is checked
 
-| Defense | What it protects | What it costs |
-|---|---|---|
-| Generate the workload from a config instead of capturing a trace | nothing real is measured, nothing real is shared | the trace is an estimate, and calibration needs real data |
-| Share ranges, not values | hidden size, layers, micro-batches | answers get wider |
-| Share only the system side (hardware options, fabric) | the model entirely | questions that need the model cannot be answered |
-| Keep the analysis local | everything | you run the tool yourself |
-| Do not share traces of proprietary models | everything | traces cannot be pooled |
+`planned`: a command that reads a Chakra trace (protobuf or JSON, one file per rank or one SPMD file) and prints:
 
-If you only need to know how a fabric behaves, you can usually describe the traffic pattern (a ring over N nodes, an all-to-all over M) with placeholder sizes. The fabric's behavior under that traffic depends on layout, placement and topology, not on the model. In our checks the data-parallel contention factors were the same at 1, 4 and 16 GiB buffers. `prototype`: this covers only the data-parallel term, open-loop traffic, and a description of the fabric that may itself be sensitive.
+1. the layout it found;
+2. the architecture fields, each marked exact, derived or ambiguous;
+3. a ranked list of public architectures that are consistent with every number seen, each with the residual it leaves.
 
-## 3. Air-gapped weft
+The prior is a catalog of public models (weft bundles 67 model definitions that can seed it). The check is a blind test: traces generated from public models by Megatron-core and torchtitan dry runs under fake tensors, ground truth held out, scored field by field. The repo will not include real captured traces; their redistribution rights are unknown.
 
-Disclosure: the authors also develop weft, a layout and capacity prediction tool. This section describes one way to use it that keeps a model private. Everything above stands without it.
+Limits that apply: results depend on the framework and layout that produced the trace (an FSDP trace and a Megatron trace of the same model look different); fused or custom kernels can hide structure; a trace with its collectives stripped of sizes carries much less. The Llama example above is one layout of one framework.
 
-The idea: move the tool to the data. Nothing about the model leaves the customer's machines.
+## 4. weft
 
-What exists today, checked against the weft repo as of this draft:
+weft is a tool for predicting how a training or serving job will run before you run it: which parallel layout, how much memory, how long a step takes, and how the network behaves under the traffic. It has two parts, and every number it prints carries an evidence tier (read, formula, modeled, fitted, assumed, unvalidated):
+
+- a **prediction model**, a closed-form capacity and layout model that runs on your machine (`built`);
+- a **fabric simulator**, a network simulator checked against ns-3 packet-level runs (`built`; it runs in our cloud today).
+
+Disclosure: the authors of this repo also develop weft.
+
+## 5. Air-gapped weft
+
+For teams that cannot share a model, the idea is to move the tool to the data: everything model-specific runs inside your perimeter, with no telemetry and an offline licence, so nothing about the model leaves your machines.
 
 | Piece | Status |
 |---|---|
-| Prediction model (layout, memory, step-time ranges) runs locally | `built` |
-| Per-user calibration from a measured step, local | `built` |
-| Fast layout sweeps over a range of model dimensions | `built` as a search; an envelope output over ranges is `planned` |
-| Fabric simulator (network, contention) | `built`, but it runs in our cloud today |
-| Local backend for the fabric simulator (runs on the customer's own cluster) | `planned` |
-| Offline licence (signed file, no network check) | `planned`; the current check is a stand-in and is not enforced |
-| Proof of no network use (a test that fails if anything connects) | `planned` |
-| Leak report: lists what an observer could infer from a file | `planned` |
-| Fabric profile: model-independent contention factors for a customer's fabric | `prototype` (data-parallel term only) |
+| Prediction model and calibration run locally | `built` |
+| Fabric simulator | runs in our cloud today |
+| Local backend for the fabric simulator on your own cluster | `planned` |
+| Offline licence (signed file, no network check) | `planned` |
+| Proof of no network use | `planned` |
+| Report of what a file reveals about the model (uses the method in section 2) | `planned` |
 
-What air-gapped operation does not give you:
+Air-gapped means we never see your data. It does not hide anything from your own staff, and you still have to trust or verify the binary.
 
-- It does not hide anything from your own staff.
-- It does not hide what the results themselves reveal if you share them.
-- It does not remove the need to trust the binary. Treat it as untrusted until you have checked it (section 4).
-- We cannot see your runs, so we cannot debug them or learn from them. Support would work through a diagnostic command that writes a redacted bundle you choose to send. `planned`
-- Nothing is validated against your hardware. Predictions are model outputs with the evidence tier printed on each figure.
-
-## 4. Check any tool's claim, including ours
-
-A tool that says "nothing leaves your machine" should survive this:
-
-1. Run it with networking disabled. For example, in a container with `--network none`, or on Linux with `unshare -n`. If it needs the network to produce an answer, it is not offline.
-2. Watch the connections while it runs on a machine where networking is on (a packet capture or your firewall logs). Look for any destination you did not choose.
-3. Read the licence check. A key that is verified with a local signature does not need the network; one that calls a server does.
-4. Build from source if the source is available, and compare the binary you were given with your build.
-5. Ask what is written to disk and where, including logs and caches.
-
-These are examples to adapt to your environment, not a certified procedure.
-
-## 5. What this repo will contain
-
-- `docs/` the analysis above, with the derivations. `planned`
-- `audit/` the tool that reads a trace and outputs likely architectures, and the report of what a given file leaks. `planned`
-- `blind-test/` traces made from public models, with held-out ground truth and a scoring script. `planned`
-- no real customer traces, and no traces whose redistribution rights are unclear.
+More: https://weftinfra.com

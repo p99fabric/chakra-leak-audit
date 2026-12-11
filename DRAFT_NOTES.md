@@ -2,24 +2,28 @@
 
 Created 2026-12-11 as a local repo with no remote. Nothing here is published or pushed.
 
+Structure follows the owner's instruction: the repo is about finding model architecture from Chakra traces, then a short section on what weft is, air-gapped weft, and a link to weftinfra.com. Nothing else.
+
 ## Owner decisions (yours, not assumed)
 
-1. Name of the repo. "What does a Chakra trace give away?" is a placeholder.
-2. License for the repo and for any code in it.
-3. Whether to publish at all, and when.
-4. Whether to tell the MLCommons Chakra working group before release (a courtesy, not a requirement).
-5. How much of weft to name in section 3, and whether the disclosure line is worded the way you want.
-6. Whether the tool in section 1 ships in the first release or the repo starts as analysis plus the blind test.
+1. Repo name ("Finding a model's architecture from a Chakra trace" is a placeholder).
+2. License for the repo and any code in it.
+3. Whether and when to publish.
+4. Whether to tell the MLCommons Chakra working group first (a courtesy, not a requirement).
+5. Whether the tool ships in the first release or the repo starts as analysis plus the blind test.
+6. Wording of the weft sections and the disclosure line.
 
-## Things I would check before anyone relies on this text
+## To recheck before anyone relies on the text
 
-- The Llama numbers in section 1 were derived by hand in earlier work in a separate repository (`scripts/chakra_graph.py`, `chakra_period.py`, `workload_gen.py`). They match the public Llama-3 70B configuration, but the trace file itself is not in this repo and its redistribution rights are unknown. Nothing here includes it.
-- "Checked against the weft repo as of this draft": I looked at one local checkout, which may be stale. In it the licensed fabric simulator ran in the cloud. Notes from other sessions say that runtime moved between providers, so recheck before publishing.
-- The statement that data-parallel contention factors were the same at 1, 4 and 16 GiB buffers is from `weft_capacity`'s fabric table notes in a separate repository (open-loop, one fabric family). Not rechecked for this draft.
-- The commands in section 4 are examples, not tested here.
+- The Llama and Mixtral numbers were derived in earlier work in a separate repository (`scripts/chakra_graph.py`, `chakra_period.py`, `workload_gen.py`, `scripts/data/mixtral_rank3_events.json`). They match the public configurations. The trace files are not in this repo and their redistribution rights are unknown.
+- The Mixtral "3,177 of 3,180" figure compares the trace with a generator that was itself decoded from that trace, so it shows the structure is recoverable, not that a blind tool would get it right. The blind test is the real check.
+- Steps 7 and 8 of the table (expert structure, kernel names and durations) are stated more loosely than steps 1 to 6; the tool has not been written to confirm them.
+- "Fabric simulator runs in our cloud today" is from one local checkout of the weft repo, which may be stale. Notes from other sessions say the runtime moved between providers.
+- weftinfra.com was not opened or checked. The README says nothing about what is on it.
+- "weft bundles 67 model definitions": from project notes, not recounted.
 
 ## Rules kept
 
 - No tool or AI attribution anywhere in this repo.
-- No real traces, no customer data, no secrets.
-- Claims carry a status: `built`, `prototype` or `planned`.
+- No real traces, customer data or secrets.
+- Claims carry a status: built, prototype or planned.
