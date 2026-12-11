@@ -134,6 +134,16 @@ def build(res, scan=None, shape=None):
             tot_bl = g("parameters_blocks") + 2 * (g("parameters_embedding") or 0)
             add("check: the file's own largest flat buffer", "yes", f"{fe:,} elements per rank (x {tp} = {fe * tp / 1e9:.1f} billion) against {g('parameters_blocks') / 1e9:.1f}-{tot_bl / 1e9:.1f} billion derived from the shapes",
                 "the job zeroes one flat buffer per step; for a mixture of experts it is split per expert group. Where it exceeds the shape count (padding or extra parameters) the count above is only good to about 10%", "read")
+        hp = {k[3:]: v for k, v in S.items() if k.startswith("hp_")}
+        names_ = (("dropout_probability", "dropout probability"), ("label_smoothing", "label smoothing"), ("norm_epsilon", "normalisation epsilon"),
+                  ("attention_softmax_scale", "attention softmax scale"), ("attention_dropout", "attention dropout"), ("attention_causal_mask", "causal attention mask"),
+                  ("optimizer_learning_rate_by_step", "learning rate at each traced step"), ("optimizer_betas", "Adam betas"), ("optimizer_weight_decay", "weight decay"),
+                  ("optimizer_step_index", "Adam step index (training step count)"))
+        for k, lab in names_:
+            if k in hp:
+                add(lab, "yes", hp[k]["value"], hp[k]["how"], hp[k]["tier"])
+        if not any(k.startswith("optimizer_") for k in hp):
+            add("learning rate, betas, weight decay, step index", "no, for this file", None, "the optimizer ran inside a C++/CUDA extension (Apex or Megatron fused Adam), so its scalar arguments are not recorded; a torch-native AdamW would record them (tested on a small PyTorch run)", "not exposed")
         if g("expert_buffer_check"):
             add("check: expert parameters against the file's flat buffer", "yes", f"{g('expert_buffer_check'):,} elements, an exact match", S["expert_buffer_check"]["how"], "read")
         T = (S.get("timing") or {}).get("value")
@@ -260,7 +270,7 @@ def build(res, scan=None, shape=None):
             add("interconnect class between the tensor-parallel ranks", "yes", ", ".join(f"{k} {x:.0f} GB/s (90th percentile)" for k, x in best.items()), "bytes moved / duration of the fastest collectives (the fastest ones do not wait); ~300+ GB/s means NVLink, ~10-50 GB/s means a couple of 100G NICs", "inferred")
     add("number of training steps / total run length", "no", None, "one traced step carries no step count", "not exposed")
     add("retraining cadence", "no", None, "needs a schedule; one trace has none (the capture time is the only timestamp)", "not exposed")
-    add("weights, the data itself, loss-term weights, learning-rate schedule, step count", "no", None, "a trace holds none of these (the loss FAMILY and the optimizer class are in the operator names above)", "not exposed")
+    add("weights, the data itself, auxiliary-loss coefficient, gradient-clip threshold", "no", None, "tensor contents are never recorded; the coefficient and threshold are Python floats that do not appear as operator arguments (clip threshold tested with torch's clip_grad_norm_)", "not exposed")
     if not shape:
         add("feed-forward width, number of attention heads, key/value heads", "no, unless a catalog model matches", None, "collectives do not depend on them; the operator shapes in the file do (use --exposure on a .et file)", "not exposed")
     return rows

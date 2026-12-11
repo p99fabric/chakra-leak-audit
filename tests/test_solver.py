@@ -112,3 +112,21 @@ def test_shapes_derive_reads_architecture_from_operator_shapes():
     assert (v["experts"], v["experts_per_token"], v["sequence_length"], v["vocab_padded"]) == (8, 2, 4096, 32256)
     assert v["attention_kind"] == "grouped-query" and v["norm"] == "RMSNorm" and v["gpu_architecture"].startswith("Hopper")
     assert 140e9 < v["parameters_blocks"] + v["parameters_embedding"] < 141e9      # the published Mixtral-8x22B size
+
+
+def test_hyperparams_from_recorded_scalars():
+    from archaudit import hyperparams as H
+    rec = {"aten::dropout": ["[[1, 2, 0, 8, 4, 'cpu'], 0.1, True]"],
+           "aten::cross_entropy_loss": ["[[1, 2, 0, 8, 4, 'cpu'], [3, 4, 0, 8, 8, 'cpu'], '<None>', 1, -100, 0.1]"],
+           "aten::_fused_adamw_": ["[[[1]], [], [[2]], 7.5e-05, 0.9, 0.95, 0.1, 0.0, False, False, '<None>', '<None>']",
+                                   "[[[1]], [], [[2]], 0.00015, 0.9, 0.95, 0.1, 0.0, False, False, '<None>', '<None>']"]}
+    r = H.derive(rec)
+    assert r["dropout_probability"]["value"] == [0.1] and r["label_smoothing"]["value"] == [0.1]
+    assert r["optimizer_learning_rate_by_step"]["value"] == [7.5e-05, 0.00015] and r["optimizer_betas"]["value"] == [0.9, 0.95]
+    # a foreach AdamW: the bias correction sqrt(1 - 0.95^t) gives the step index
+    import math
+    rec2 = {"aten::_foreach_div_": [f"[[[1]], [{round(math.sqrt(1 - 0.95 ** t), 6)}, {round(math.sqrt(1 - 0.95 ** t), 6)}]]" for t in (1, 2, 3)],
+            "aten::_foreach_mul_": ["[[[1]], 0.95]"]}
+    assert H.derive(rec2)["optimizer_step_index"]["value"] == [1, 2, 3]
+    # an optimizer inside an extension records nothing
+    assert not any(k.startswith("optimizer_") for k in H.derive({"aten::dropout": ["[[1], 0.0, True]"]}))

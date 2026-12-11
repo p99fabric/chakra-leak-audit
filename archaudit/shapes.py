@@ -58,6 +58,8 @@ def _overlap(a, b):
 
 def scan(path):
     from .vendor import chakra_et as CE
+    from . import hyperparams as HP
+    hyper = collections.defaultdict(list)
     sh = collections.defaultdict(collections.Counter)
     kinds = collections.Counter()
     arch = collections.Counter()
@@ -95,6 +97,12 @@ def scan(path):
             arch[m.group(1)] += 1
         if "TorchDynamo" in n:
             kinds["torch_compile"] += 1
+        if inp is not None and HP.WATCH.match(n) and len(hyper[n]) < HP.CAP:
+            for ff, ww, vv in CE.fields(inp):
+                if ff == 1:
+                    tx = vv.decode(errors="replace")
+                    if tx not in hyper[n]:
+                        hyper[n].append(tx)
         if not _WATCH.search(n):
             continue
         key = n[:80]
@@ -113,7 +121,7 @@ def scan(path):
         hi = max(b for v in ivs.values() for _, b in v)
         timing.update({"span_us": hi - lo, "busy_us": busy, "compute_union_us": sum(b - a for a, b in comp), "comm_union_us": sum(b - a for a, b in comm),
                   "comm_overlapped_with_compute_us": _overlap(comp, comm), "gpu_any_busy_us": sum(b - a for a, b in _union(comp + comm))})
-    return {"shapes": {k: dict(v) for k, v in sh.items()}, "kinds": dict(kinds), "sm": dict(arch), "nodes": names_seen, "timing": timing, "flat_buffers": dict(flat)}
+    return {"shapes": {k: dict(v) for k, v in sh.items()}, "kinds": dict(kinds), "sm": dict(arch), "nodes": names_seen, "timing": timing, "flat_buffers": dict(flat), "hyper": dict(hyper)}
 
 
 def _all(scan_, pat):
@@ -255,6 +263,9 @@ def derive(sc, tp, tokens=None, recompute_layers=0, layers=None, microbatches=No
         note("gpu_architecture", gen, f"kernel names carry sm{top}", "read")
     if sc["kinds"].get("torch_compile"):
         note("torch_compile", True, "TorchDynamo nodes in the file")
+    from . import hyperparams as HP
+    for k, v in HP.derive(sc.get("hyper") or {}).items():
+        R["hp_" + k] = v
     t = sc.get("timing")
     if t:
         R["timing"] = {"value": t, "how": "start time and duration of every GPU kernel in the file", "tier": "read"}

@@ -127,3 +127,18 @@ With the shapes, the world size and the capture window the ledger also prices th
 ### Training procedure, from operator names (same ledger)
 
 Operator and kernel names carry software and procedure facts the collectives cannot: the loss family (next-token cross-entropy, vocabulary-parallel; plus a mixture-of-experts auxiliary load-balancing loss on the Mixtral set), the optimizer class (Megatron distributed fused Adam keeping bf16 parameters with fp32 remainder bits instead of fp32 master weights; fused Adam on the Mixtral set), gradient-norm clipping (one clamp of the clip coefficient per step, on the Llama and GPT sets, not seen on Mixtral), dropout with probability above zero (GPT only), activation checkpointing through torch checkpoint, sequence parallelism, the all-to-all token dispatcher, the PyTorch multi-process DataLoader (one fetch per micro-batch), and the profiler step. The GPT set's 320 checkpoint calls over 32 micro-batches is 10 checkpointed layers per micro-batch: the same 10 the collectives gave independently. Loss-term weights, the learning-rate schedule, the data and the step count remain absent. Earlier text said the "loss design" was not exposed; the loss family is, the weights of its terms are not.
+
+
+### Step count, cadence, schedule, loss weights, data, weights: what is and is not exposed
+
+Tested, not argued. Scalar arguments of every operator are recorded in the file (`archaudit/hyperparams.py`; the toy PyTorch run is `experiments/torch_hparams_probe.py`):
+
+| item | verdict | evidence |
+|---|---|---|
+| learning rate and its schedule | **exposed when the optimizer is torch-native**, not in our three real files | `aten::_fused_adamw_` records lr, betas and weight decay per call, so a trace of several steps reads the warmup/decay curve (toy run: 7.5e-5, 1.5e-4, 2.25e-4). Megatron/Apex fused Adam runs inside an extension and records nothing: the three real traces show no optimizer scalars. |
+| step count | **exposed early in training, with a foreach optimizer** | the Adam bias-correction scalar sqrt(1 - beta2^t) gives t (toy run recovers 1, 2, 3); with beta2 = 0.95 it saturates after a few hundred steps, with 0.999 after a few thousand, so it cannot date a run in steady state. A fused kernel receives the step as a tensor: not recorded. Real files: not exposed. |
+| cadence (how often it retrains) | not from one file; **inferable from several** | capture time (`meta.time`, to the second) of traces of the same job, divided by the step time, bounds the steps between captures. Not testable on our files (three different jobs). `ProfilerStep#0` says each trace is the first profiled step, not a numbered one. |
+| loss-term weights | partly | label smoothing is an argument of the loss (toy run 0.1; Mixtral reads 0.0); the loss family is in the names. The MoE auxiliary-loss coefficient and the gradient-clip threshold are not recorded (clip threshold tested: the clamp's max is always 1.0, max_norm appears nowhere). |
+| other recorded hyperparameters | exposed | dropout probability (GPT 0.1; Llama and Mixtral 0.0), attention dropout 0.0, attention softmax scale 0.088388 = 1/sqrt(128), causal mask, norm epsilon 1e-5. Floats keep six decimals (an epsilon of 1e-8 is lost). |
+| the data | not exposed | tensor contents are never recorded; only shapes. Token ids, documents, mixture and packing do not appear. |
+| the weights | not exposed | shapes only. Initialisation ops do not run inside a training step. |
