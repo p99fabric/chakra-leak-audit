@@ -6,7 +6,7 @@ Structure follows the owner's instruction: the repo is about finding model archi
 
 ## Owner decisions (yours, not assumed)
 
-1. Repo name ("Finding a model's architecture from a Chakra trace" is a placeholder).
+1. Repo name: the owner created https://github.com/p99fabric/chakra-leak-audit.git (empty when checked). The local clone is added as `origin`; nothing has been pushed. The README title is still a placeholder.
 2. License for the repo and any code in it.
 3. Whether and when to publish.
 4. Whether to tell the MLCommons Chakra working group first (a courtesy, not a requirement).
@@ -27,3 +27,8 @@ Structure follows the owner's instruction: the repo is about finding model archi
 - No tool or AI attribution anywhere in this repo.
 - No real traces, customer data or secrets.
 - Claims carry a status: built, prototype or planned.
+
+## Corrections made 2026-12-11
+
+- Vocabulary is not recoverable from collectives (logits are never communicated). In the Llama analysis it came from the input shape of `aten::embedding` (shard 8,064), which the graph reader keeps. README now says so.
+- With tensor parallelism and sequence parallelism alone, collectives fix only layers, hidden size and tokens per micro-batch (plus dtype and group sizes). Feed-forward width, heads, grouped-query ratio and vocabulary need the data-parallel gradient buffer, op shapes or a catalog prior.

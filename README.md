@@ -8,7 +8,7 @@ Parts are marked `built`, `prototype` or `planned`. Anything marked `planned` do
 
 ## 1. Why it works
 
-A transformer with hidden size `h`, `L` layers, sequence length `s` and micro-batch `b` moves a predictable number of bytes per layer. The collectives a layer issues, their sizes and their order follow from the model and the parallel layout. So the trace can be solved for the model. No weights, data or source code are needed, and hashing kernel or module names does not help, because sizes and counts remain.
+A transformer with hidden size `h`, `L` layers, sequence length `s` and micro-batch `b` moves a predictable number of bytes per layer. Some dimensions never appear in a collective at all (feed-forward width, heads, vocabulary); those come from other fields of the trace, from the data-parallel gradient buffer, or stay ambiguous. The collectives a layer issues, their sizes and their order follow from the model and the parallel layout. So the trace can be solved for the model. No weights, data or source code are needed, and hashing kernel or module names does not help, because sizes and counts remain.
 
 ## 2. How to read the architecture out
 
@@ -18,7 +18,7 @@ A transformer with hidden size `h`, `L` layers, sequence length `s` and micro-ba
 | 2. Repeating block | The collective sequence is one block repeated | The block is the layer; the repetitions around it are micro-batches. Period detection finds the boundary |
 | 3. Layers | Collectives per block and per micro-batch | Layer count. Example: 161 reduce-scatters per micro-batch = 2 x layers + 1 |
 | 4. Hidden size and tokens | Message size = tokens x hidden x bytes per element; loss all-reduces carry the token count | Hidden size and sequence length x micro-batch |
-| 5. Vocabulary | The embedding and output-layer messages | Vocabulary size (shard size x tensor-parallel degree) |
+| 5. Vocabulary | The shape of the embedding op's input (present in the real files we hold; not in collectives, which never carry the logits), or the data-parallel gradient buffer when there is one | Vocabulary size (shard size x tensor-parallel degree) |
 | 6. Parameters | The gradient buffer reduced across the data-parallel group; the all-reduce of replicated norm weights | Total parameter count; (2 x layers x hidden + hidden) x 4 bytes matches the norm all-reduce exactly when the dimensions are right |
 | 7. Expert structure | All-to-all sizes = tokens x hidden x top-k / expert-parallel degree | Top-k and expert-parallel degree; the number of experts is only partly constrained |
 | 8. Kernel names and durations | Kernel names such as fused attention or GEMM variants; time per kernel | Attention type, precision, and the feed-forward and attention split as constraints |
@@ -29,7 +29,7 @@ Worked example, by hand, on the public Llama-3 70B model from a 16-rank trace (t
 |---|---|---|
 | Layers | 161 reduce-scatters per micro-batch | 80 |
 | Hidden size | a 128 MiB reduce-scatter = sequence 8,192 x hidden x 2 bytes | 8,192 |
-| Vocabulary | output-layer shard 8,064 x 16 ranks | 129,024 |
+| Vocabulary | embedding op input shape: shard 8,064 x 16 ranks (not from collectives) | 129,024 |
 | Micro-batches | repetitions of the block | 32 |
 | Norm parameters | closing all-reduce = (2 x 80 x 8,192 + 8,192) x 4 bytes | matches to the byte |
 
