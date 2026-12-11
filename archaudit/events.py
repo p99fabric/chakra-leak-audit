@@ -91,12 +91,54 @@ def from_et(path):
             kind = "RECV"
         gs = sizes.get(str(e.get("pg")), 0)
         out.append((kind, int(e.get("bytes") or 0), gs))
+    if not out:
+        return from_c10d(path)
     tr = Trace(out, None, None, os.path.basename(path), notes=notes)
     shp = _embedding_shape(path)
     if shp:
         tr.shapes["embedding"] = shp
     if not any(g for _, _, g in out):
         tr.notes.append("no process-group sizes found in the file; group sizes unknown")
+    return tr
+
+
+_C10D = {"c10d::_allgather_base_": "ALLGATHER", "c10d::_reduce_scatter_base_": "REDUCESCATTER", "c10d::allreduce_": "ALLREDUCE",
+         "c10d::broadcast_": "BROADCAST", "c10d::allgather_": "ALLGATHER", "c10d::reduce_scatter_": "REDUCESCATTER"}
+_DT = {"c10::BFloat16": 2, "c10::Half": 2, "float": 4, "c10::Float": 4, "double": 8, "long": 8, "int": 4, "c10::Long": 8, "c10::Int": 4}
+
+
+def from_c10d(path):
+    """Some files record collectives only as c10d CPU ops: no communication nodes, no comm_size, no process-group sizes.
+    The bytes are rebuilt from the input tensor's shape and dtype (for all-gather and reduce-scatter the input is the second tensor of the pair,
+    the full tensor for reduce-scatter). Group sizes are unknown (0) and must be supplied by the caller."""
+    import re
+    from .vendor import chakra_et as CE
+    out = []
+    for msg in CE.read_messages(path):
+        d = {k: v for k, w, v in CE.fields(msg) if k in (2, 8)}
+        nm = d.get(2, b"")
+        if not isinstance(nm, (bytes, bytearray)):
+            continue
+        nm = bytes(nm).decode("latin1")
+        if nm not in _C10D:
+            continue
+        sub = {k: v for k, w, v in CE.fields(d.get(8, b""))}
+        shapes = bytes(sub.get(2, b"")).decode("latin1")
+        types = bytes(sub.get(3, b"")).decode("latin1")
+        m = re.match(r"\[\[([^\]]*)\](?:, \[([^\]]*)\])?", shapes)
+        tm = re.findall(r"Tensor\(([^)]*)\)", types)
+        kind = _C10D[nm]
+        dims_txt = m.group(2) if (m and m.group(2) is not None and kind in ("ALLGATHER", "REDUCESCATTER")) else (m.group(1) if m else "")
+        n = 1
+        for x in re.findall(r"\d+", dims_txt):
+            n *= int(x)
+        dt = tm[1] if len(tm) > 1 and kind in ("ALLGATHER", "REDUCESCATTER") else (tm[0] if tm else "")
+        out.append((kind, n * _DT.get(dt, 2), 0))
+    tr = Trace(out, None, None, os.path.basename(path))
+    tr.notes.append("collectives were rebuilt from c10d CPU ops (tensor shape x dtype); the file has no communication nodes and no process-group sizes")
+    shp = _embedding_shape(path)
+    if shp:
+        tr.shapes["embedding"] = shp
     return tr
 
 

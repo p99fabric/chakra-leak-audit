@@ -175,11 +175,12 @@ def _solve_tpsp(tr, res):
             ag_m = sum(1 for k, b, gg in blk if k == AG and b == F // g and gg == g)
         else:
             rs_m, ag_m = tot_rs / M, tot_ag / M
-        r2 = rs_m - (4 * L + 2)
+        emb_ar = ev[0][0] == AR                      # the embedding output is all-reduced instead of reduce-scattered (some Megatron/NeMo setups)
+        r2 = rs_m - (4 * L + (1 if emb_ar else 2))
         if r2 >= 0 and abs(r2 / 2 - round(r2 / 2)) < 1e-9:
             r = int(round(r2 / 2))
             res["layout"]["recompute_layers"] = _f(r, "derived" if r else "exact",
-                                                   f"reduce-scatters per micro-batch {rs_m:g} = 4 x layers + 2 + 2 x recomputed layers; all-gathers {ag_m:g} against {6 * L + 3 + 2 * r}")
+                                                   f"reduce-scatters per micro-batch {rs_m:g} = 4 x layers + {1 if emb_ar else 2} + 2 x recomputed layers" + (" (embedding all-reduced, not reduce-scattered)" if emb_ar else "") + f"; all-gathers {ag_m:g} against {6 * L + 3 + 2 * r}")
         else:
             res["notes"].append(f"reduce-scatters per micro-batch ({rs_m:g}) do not fit 4 x layers + 2 + 2 x recompute; the layer count or the pattern is off")
     # other small collectives (framework extras)

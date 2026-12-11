@@ -9,6 +9,9 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     tr = events.load(a.trace)
+    if a.tp:
+        tr.events = [(k, b, a.tp if (g in (0, None) and k != 'SEND' and k != 'RECV') else g) for k, b, g in tr.events]
+        tr.notes.append(f'group size {a.tp} assumed for collectives that carry none (--tp {a.tp}); a stated assumption, not read from the file')
     r = solver.solve(tr)
     print(json.dumps(r, indent=1) if a.json else report.render(r))
 
