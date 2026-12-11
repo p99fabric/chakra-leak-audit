@@ -8,7 +8,7 @@ import json, os, subprocess, sys
 from _common import *
 
 VENDOR = os.path.join(HERE, "vendor", "titan")
-RECORDED = os.environ.get("TITAN_RECORDED", "/path/to/earlier-recordings")
+RECORDED = os.environ.get("TITAN_RECORDED", "")             # directory of earlier torchtitan recordings (only the three converted dev cases use it)
 
 
 def git_hash():

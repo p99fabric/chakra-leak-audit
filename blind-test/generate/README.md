@@ -7,9 +7,9 @@ call sites recorded as `(kind, per-rank input bytes, group size)` in program ord
 
 ## Environment
 
-    PYTHON=python3        # the default of both scripts
+    PYTHON=<a python with the packages below>        # default: the interpreter running the script
     python 3.12.8, torch 2.15.0, megatron-core 0.20.0 (installed --no-deps), numpy 2.5.5
-    torchtitan checkout /path/to/torchtitan @ 7840219526de9ad2e6697c6520d40172e82f13ad (Wed Nov 18 2026), used via PYTHONPATH (not pip-installed);
+    torchtitan checkout (TORCHTITAN=<path>) @ 7840219526de9ad2e6697c6520d40172e82f13ad (Wed Nov 18 2026), used via PYTHONPATH (not pip-installed);
     its requirements were pip-installed into the venv above (grain 0.2.18, datasets 5.2.0, pyarrow 25, tensorboard, wandb, tokenizers, renderers 0.1.12, safetensors, einops,
     pillow, spmd_types 0.3.1, torch_checkpointing 0.1.1, torch_remat 0.2.0 from github.com/meta-pytorch/remat@6c05e8d, attn-gym 0.0.20 --no-deps). Installing them left torch and numpy unchanged.
     Hardware: Apple-silicon laptop, 32 GiB, CPU only; no GPU, no network traffic.

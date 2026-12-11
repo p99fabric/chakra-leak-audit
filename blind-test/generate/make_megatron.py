@@ -20,6 +20,7 @@ MODELS = {
  "yi_34b":      dict(name="Yi-34B",       layers=60,  hidden=7168,  seq=4096, vocab=64000,  ffn=20480, heads=56,  kv=8,  gated=True),
  "gpt3_175b":   dict(name="GPT-3 175B",   layers=96,  hidden=12288, seq=2048, vocab=50257,  ffn=49152, heads=96,  kv=96, gated=False),
  "llama31_405b":dict(name="Llama-3.1 405B", layers=126, hidden=16384, seq=8192, vocab=128256, ffn=53248, heads=128, kv=8, gated=True),
+ "custom_b":    dict(name="custom_b (not a public model)", layers=44, hidden=6144, seq=4096, vocab=32000, ffn=16384, heads=48, kv=8, gated=True),
  "custom_a":    dict(name="custom_a (not a public model)", layers=48, hidden=5120, seq=4096, vocab=32000, ffn=17408, heads=40, kv=8, gated=True),
 }
 
@@ -47,8 +48,19 @@ HELD = [
  ("llama2_7b_fp32","llama2_7b",    4,  2, 4, 1, None),
  ("llama2_7b_s2048_mbs2", "llama2_7b", 4, 4, 8, 2, 2048),
 ]
-# dtype: only the fp32 case differs
-def dtype_bytes(key): return 4 if key.endswith("_fp32") else 2
+# Second held-out set. Written and generated BEFORE the solver's hidden-size handling was changed (commit order is the record); the cases were chosen by the
+# author of the change, so this tests the change on fresh traces but is not a blind set. Four fp32 runs (one custom, so the catalog cannot settle it), three bf16 controls.
+HELD2 = [
+ ("llama2_13b_fp32",  "llama2_13b",  4, 2, 4, 1, None),
+ ("mistral_7b_fp32",  "mistral_7b",  8, 1, 4, 1, None),
+ ("qwen7b_fp32",      "qwen25_7b",   4, 2, 6, 1, None),
+ ("custom_b_fp32",    "custom_b",    4, 2, 4, 1, None),
+ ("llama3_8b_bf16_tp2","llama3_8b",  2, 4, 6, 1, None),
+ ("yi34b_bf16_tp4",   "yi_34b",      4, 2, 4, 1, None),
+ ("custom_b_bf16",    "custom_b",    8, 1, 4, 1, None),
+]
+# dtype: only the fp32 cases differ
+def dtype_bytes(key): return 4 if "_fp32" in key else 2
 
 
 def run_case(key_id, mkey, tp, dp, M, mbs, dtype_b, seq_override, split, out_id):
@@ -112,5 +124,17 @@ def main():
             if t: t["requested_id"] = cid; sealed[ids[cid]] = t
         if sealed: merge_sealed(sealed)
 
+def main2():
+    ids = opaque_ids2([h[0] for h in HELD2])
+    sealed = {}
+    for (cid, mk, tp, dp, M, mbs, so) in HELD2:
+        t = run_case(cid, mk, tp, dp, M, mbs, dtype_bytes(cid), so, "heldout2", ids[cid])
+        if t: t["requested_id"] = cid; sealed[ids[cid]] = t
+    if sealed: merge_sealed(sealed, "heldout2")
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["heldout2"]:
+        main2()
+    else:
+        main()

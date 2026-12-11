@@ -3,8 +3,8 @@ import json, os, random, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BT = os.path.dirname(HERE)                                   # blind-test/
-PYTHON = os.environ.get("PYTHON", "python3")
-TORCHTITAN = os.environ.get("TORCHTITAN", "/path/to/torchtitan")
+PYTHON = os.environ.get("PYTHON", sys.executable)          # a Python with torch (+ megatron-core 0.20.0, or torchtitan's requirements)
+TORCHTITAN = os.environ.get("TORCHTITAN", "")              # path of a torchtitan checkout (only make_titan.py needs it)
 import tempfile
 SCRATCH = os.environ.get("SCRATCH", os.path.join(tempfile.gettempdir(), "blind_test_scratch"))   # raw framework outputs; kept OUT of the repo because raw files carry the held-out model config
 RUN_LOG = os.path.join(HERE, "run_log.json")
@@ -46,9 +46,9 @@ def write_dev_truth(cid, truth):
     json.dump(truth, open(os.path.join(base, "truth", cid + ".truth.json"), "w"), indent=1)
 
 
-def merge_sealed(entries):
-    """entries: dict id -> truth. Merged into heldout/truth.sealed.json (written, never printed or re-read for display)."""
-    base, _ = dirs("heldout")
+def merge_sealed(entries, split="heldout"):
+    """entries: dict id -> truth. Merged into <split>/truth.sealed.json (written, never printed or re-read for display)."""
+    base, _ = dirs(split)
     path = os.path.join(base, "truth.sealed.json")
     cur = json.load(open(path)) if os.path.exists(path) else {}
     cur.update(entries)
@@ -65,3 +65,10 @@ def run(cmd, env, cwd, timeout=None):
     t = time.time()
     p = subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     return p, time.time() - t
+
+
+def opaque_ids2(keys, seed=20261212, prefix="h2_"):
+    """Ids for the second held-out set (written before the hidden-size change; see blind-test/RESULTS.md)."""
+    keys = list(keys)
+    random.Random(seed).shuffle(keys)
+    return {k: "%s%02d" % (prefix, i + 1) for i, k in enumerate(keys)}

@@ -1,0 +1,212 @@
+{
+ "h2_01": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "h2_01",
+  "layout": {
+   "dp": 4,
+   "fsdp": false,
+   "microbatches": 6,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 2,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 14336,
+   "gated_mlp": true,
+   "heads": 32,
+   "hidden": 4096,
+   "kv_heads": 8,
+   "layers": 32,
+   "micro_batch": 1,
+   "name": "Llama-3 8B",
+   "seq": 8192,
+   "vocab": 128256
+  },
+  "requested_id": "llama3_8b_bf16_tp2",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=4 is truth only, pp=1",
+  "tier": "F"
+ },
+ "h2_02": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "h2_02",
+  "layout": {
+   "dp": 1,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 8,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 4,
+   "experts": 0,
+   "ffn": 14336,
+   "gated_mlp": true,
+   "heads": 32,
+   "hidden": 4096,
+   "kv_heads": 8,
+   "layers": 32,
+   "micro_batch": 1,
+   "name": "Mistral-7B",
+   "seq": 8192,
+   "vocab": 32000
+  },
+  "requested_id": "mistral_7b_fp32",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=1 is truth only, pp=1",
+  "tier": "F"
+ },
+ "h2_03": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "h2_03",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 4,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 4,
+   "experts": 0,
+   "ffn": 16384,
+   "gated_mlp": true,
+   "heads": 48,
+   "hidden": 6144,
+   "kv_heads": 8,
+   "layers": 44,
+   "micro_batch": 1,
+   "name": "custom_b (not a public model)",
+   "seq": 4096,
+   "vocab": 32000
+  },
+  "requested_id": "custom_b_fp32",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "h2_04": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "h2_04",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 4,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 4,
+   "experts": 0,
+   "ffn": 13824,
+   "gated_mlp": true,
+   "heads": 40,
+   "hidden": 5120,
+   "kv_heads": 40,
+   "layers": 40,
+   "micro_batch": 1,
+   "name": "Llama-2 13B",
+   "seq": 4096,
+   "vocab": 32000
+  },
+  "requested_id": "llama2_13b_fp32",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "h2_05": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "h2_05",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 4,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 20480,
+   "gated_mlp": true,
+   "heads": 56,
+   "hidden": 7168,
+   "kv_heads": 8,
+   "layers": 60,
+   "micro_batch": 1,
+   "name": "Yi-34B",
+   "seq": 4096,
+   "vocab": 64000
+  },
+  "requested_id": "yi34b_bf16_tp4",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ },
+ "h2_06": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "h2_06",
+  "layout": {
+   "dp": 1,
+   "fsdp": false,
+   "microbatches": 4,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 8,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 2,
+   "experts": 0,
+   "ffn": 16384,
+   "gated_mlp": true,
+   "heads": 48,
+   "hidden": 6144,
+   "kv_heads": 8,
+   "layers": 44,
+   "micro_batch": 1,
+   "name": "custom_b (not a public model)",
+   "seq": 4096,
+   "vocab": 32000
+  },
+  "requested_id": "custom_b_bf16",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=1 is truth only, pp=1",
+  "tier": "F"
+ },
+ "h2_07": {
+  "framework": "megatron-core 0.20.0 (dry run)",
+  "id": "h2_07",
+  "layout": {
+   "dp": 2,
+   "fsdp": false,
+   "microbatches": 6,
+   "pp": 1,
+   "sequence_parallel": true,
+   "tp": 4,
+   "world": 8
+  },
+  "model": {
+   "dtype_bytes": 4,
+   "experts": 0,
+   "ffn": 18944,
+   "gated_mlp": true,
+   "heads": 28,
+   "hidden": 3584,
+   "kv_heads": 4,
+   "layers": 28,
+   "micro_batch": 1,
+   "name": "Qwen2.5-7B",
+   "seq": 4096,
+   "vocab": 152064
+  },
+  "requested_id": "qwen7b_fp32",
+  "run_notes": "Megatron dry run records no data-parallel gradient traffic and no pipeline send/recv; dp=2 is truth only, pp=1",
+  "tier": "F"
+ }
+}

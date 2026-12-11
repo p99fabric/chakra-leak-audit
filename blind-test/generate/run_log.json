@@ -1,4 +1,39 @@
 {
+ "h2_01": {
+  "events": 1962,
+  "framework": "megatron",
+  "seconds": 4.9
+ },
+ "h2_02": {
+  "events": 1308,
+  "framework": "megatron",
+  "seconds": 4.8
+ },
+ "h2_03": {
+  "events": 1788,
+  "framework": "megatron",
+  "seconds": 5.3
+ },
+ "h2_04": {
+  "events": 1628,
+  "framework": "megatron",
+  "seconds": 6.2
+ },
+ "h2_05": {
+  "events": 2428,
+  "framework": "megatron",
+  "seconds": 6.1
+ },
+ "h2_06": {
+  "events": 1788,
+  "framework": "megatron",
+  "seconds": 5.4
+ },
+ "h2_07": {
+  "events": 1722,
+  "framework": "megatron",
+  "seconds": 4.6
+ },
  "ho_01": {
   "events": 3896,
   "framework": "megatron",
