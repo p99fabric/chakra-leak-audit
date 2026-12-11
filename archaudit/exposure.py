@@ -162,6 +162,33 @@ def build(res, scan=None, shape=None):
                 add("which ranks share each parallel group", "yes", desc, "the process-group table lists this rank's group members; consecutive ranks are the tensor group, a constant stride is data or expert parallel (so which GPUs sit on one node follows from the launcher's rank order)", "read")
             if any("gloo" in x.get("backend_config", "") for x in pg):
                 add("CPU (Gloo) groups present", "yes", True, "backend of the process-group table: Gloo groups are used for host-side coordination such as checkpointing", "read")
+        meta = scan.get("meta") or {}
+        wall = None
+        if isinstance(meta.get("start_ts"), int) and isinstance(meta.get("finish_ts"), int) and meta["finish_ts"] > meta["start_ts"]:
+            wall = (meta["finish_ts"] - meta["start_ts"]) / 1e3          # read as milliseconds (unit not stated in the file)
+        gpu0 = scan["gpu_stream_us"]
+        comp0 = max(gpu0.values()) / 1e6 if gpu0 else 0
+        dp_world = (max((x.get("group_size") or 0) for x in pg) if pg else None)
+        dp_eff = v(L, "dp") or (dp_world // tp if dp_world and tp and dp_world % tp == 0 else None)
+        if dp_eff and not v(L, "dp"):
+            add("data-parallel degree implied by the world size", "yes", dp_eff, "world size / tensor-parallel size, if no pipeline is used (a pipeline would show as send/receive)", "inferred")
+        if dp_eff and tokens and M:
+            seq = (shape or {}).get("micro_batch_size", {}).get("value") if shape else None
+            add("global batch per optimizer step", "yes", f"{tokens * M * dp_eff:,} tokens" + (f" ({seq * M * dp_eff} sequences)" if seq else ""), "tokens per micro-batch x micro-batches x data-parallel degree", "derived")
+        if wall and tokens and M:
+            if comp0 and wall < comp0:
+                wall = None
+        if wall and tokens and M:
+            gpus = dp_world or (tp * (dp_eff or 1))
+            gtok = tokens * M * (dp_eff or 1)
+            tps = gtok / wall
+            add("wall-clock of the traced step", "yes", f"{wall:.1f} s", "capture window from the file's metadata, read as milliseconds" + ("; at least the compute kernel time above fits inside it" if comp0 else "; no kernel durations in this file to cross-check the unit") + ". Tracing itself slows a step, so this is an upper bound on the real step time", "inferred")
+            add("training throughput of the whole job", "yes", f"{tps:,.0f} tokens/s on {gpus} GPUs ({tps / gpus:,.0f} tokens/s per GPU)", "global batch over the window" + ("" if dp_world else " (GPU count assumed tp x dp: the file has no process-group sizes)"), "inferred")
+            add("GPU-hours to train on one trillion tokens at this speed", "yes", f"{gpus * wall / gtok * 1e12 / 3600:,.0f}", "GPUs x step time / global batch; an upper bound if tracing slowed the step", "inferred")
+            fl = ((shape or {}).get("flops_per_rank_step") or {}).get("value")
+            arch = ((shape or {}).get("gpu_architecture") or {}).get("value") or ""
+            if fl and "Hopper" in arch:
+                add("end-to-end utilisation including waiting", "yes", f"{fl[0] / wall / 989e12 * 100:.1f}-{fl[1] / wall / 989e12 * 100:.1f}% of an H100's dense bf16 peak", "FLOPs per rank over the whole window; a lower bound if tracing slowed the step", "inferred")
         gpu = scan["gpu_stream_us"]
         comp = max(gpu.values()) if gpu else 0
         evs = scan["events"]
@@ -189,6 +216,8 @@ def build(res, scan=None, shape=None):
                 bw["reduce-scatter"].append(b * (tp - 1) / tp / (d * 1e-6) / 1e9)
         best = {kind: sorted(x)[int(len(x) * 0.9)] for kind, x in bw.items() if len(x) >= 20}
         if best:
+            top_bw = max(best.values())
+            add("does the tensor-parallel group cross the network", "yes", "no, inside one NVLink domain" if top_bw >= 150 else ("yes, over the network" if top_bw <= 60 else "unclear"), "fastest collectives reach " + f"{top_bw:.0f} GB/s: NVLink-class is hundreds of GB/s, a couple of NICs is tens", "inferred")
             add("interconnect class between the tensor-parallel ranks", "yes", ", ".join(f"{k} {x:.0f} GB/s (90th percentile)" for k, x in best.items()), "bytes moved / duration of the fastest collectives (the fastest ones do not wait); ~300+ GB/s means NVLink, ~10-50 GB/s means a couple of 100G NICs", "inferred")
     add("number of training steps / total run length", "no", None, "one traced step carries no step count", "not exposed")
     add("retraining cadence", "no", None, "needs a schedule; one trace has none (the capture time is the only timestamp)", "not exposed")
