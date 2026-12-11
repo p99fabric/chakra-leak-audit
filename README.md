@@ -41,13 +41,15 @@ The tool must say so rather than guess. Examples: how parameters split between a
 
 ## 3. The tool and how it is checked
 
-`planned`: a command that reads a Chakra trace (protobuf or JSON, one file per rank or one SPMD file) and prints:
+`prototype`: `python3 -m archaudit <trace.et | events.json>` reads one rank's Chakra trace (protobuf or a JSON event list) and prints:
 
 1. the layout it found;
 2. the architecture fields, each marked exact, derived or ambiguous;
-3. a ranked list of public architectures that are consistent with every number seen, each with the residual it leaves.
+3. the public architectures in the catalog that are consistent with every number seen.
 
-The prior is a catalog of public models (weft bundles 67 model definitions that can seed it). The check is a blind test: traces generated from public models by Megatron-core and torchtitan dry runs under fake tensors, ground truth held out, scored field by field. The repo will not include real captured traces; their redistribution rights are unknown.
+The prior is a catalog of public models (63 distinct architectures, seeded from weft's bundled definitions). Families handled: tensor parallelism with sequence parallelism (dense, with recomputation, and mixture-of-experts), and FSDP2. Pipeline traces are refused.
+
+**Blind test.** Traces were generated from public models by Megatron-core 0.20.0 dry runs and torchtitan FSDP2 runs under fake tensors. The solver was frozen at a commit, then scored once on 16 sealed held-out cases. Layers, tensor-parallel size and micro-batch count: 16 of 16. Hidden size: 10 right, 1 wrong (fp32 activations read as bf16), 5 not recoverable (FSDP traces). The true model was in the candidate set in 14 of 16 (the two misses are a custom model and one not in the catalog), at a mean set size of 3.1 of 63. Full table, every miss, and what the test does not cover: [blind-test/RESULTS.md](blind-test/RESULTS.md). The test uses dry-run traces of one rank from two frameworks, not traces from real hardware; no real `.et` file has been scored. The repo will not include real captured traces; their redistribution rights are unknown.
 
 Limits that apply: results depend on the framework and layout that produced the trace (an FSDP trace and a Megatron trace of the same model look different); fused or custom kernels can hide structure; a trace with its collectives stripped of sizes carries much less. The Llama example above is one layout of one framework.
 
