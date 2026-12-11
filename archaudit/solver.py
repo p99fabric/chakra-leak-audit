@@ -81,7 +81,7 @@ def _pairs_ag_rs(ev):
 
 # ---------------------------------------------------------------- tensor parallel + sequence parallel
 
-def _solve_tpsp(tr, res):
+def _solve_tpsp(tr, res, models=()):
     ev = tr.events
     # tensor-parallel group size: the group with the most AG/RS pair signatures
     pair_by_g = Counter()
@@ -129,13 +129,6 @@ def _solve_tpsp(tr, res):
                 h = F // (best_t * dt)
                 if h % g == 0 and 128 <= h <= 1 << 17:
                     hid[dt] = h
-        if 2 in hid:
-            res["fields"]["hidden"] = _f(hid[2], "derived", f"F = {F} B = tokens {best_t} x hidden x 2 B (bf16/fp16 activations assumed)" +
-                                          (f"; 4-byte activations would give {hid[4]}" if 4 in hid else ""))
-            res["fields"]["dtype_bytes"] = _f(2, "derived", "assumed 2-byte activations; the product hidden x dtype is exact")
-        elif hid:
-            dt, h = next(iter(hid.items()))
-            res["fields"]["hidden"] = _f(h, "derived", f"with {dt}-byte activations")
         res["fields"]["hidden_x_dtype_bytes"] = _f(F // best_t if F % best_t == 0 else None, "exact", "attention-side message / tokens")
     res["fields"]["activation_buffer_bytes"] = _f(F, "exact", "the reduce-scatter input of the attention side")
 
@@ -156,6 +149,32 @@ def _solve_tpsp(tr, res):
             lev = "all-gathers before the first loss all-reduce = 2 x layers + 1 (attention and MLP)"
         if L:
             res["fields"]["layers"] = _f(L, "exact", f"{n_ag} {lev}")
+    if best_t is not None and hid:
+        # The trace fixes hidden x bytes-per-element. Which element size ran is settled only by outside knowledge: the catalog.
+        def _supported(h):
+            return [m["name"] for m in models if m.get("hidden") == h and (not L or m.get("layers") == L) and m.get("hidden", 0) % g == 0 and (m.get("kind") == "moe") == moe]
+        emb = tr.shapes.get("embedding")
+        by_shape = [dt for dt, h in hid.items() if emb and emb[1] == h]
+        if len(by_shape) == 1 and len(hid) > 1:
+            dt = by_shape[0]
+            res["fields"]["hidden"] = _f(hid[dt], "exact", f"the embedding weight in the file has shape {emb}: its second dimension is the hidden size; this also fixes {dt}-byte activations")
+            res["fields"]["dtype_bytes"] = _f(dt, "exact", "hidden size read from the embedding weight shape")
+            hid = {dt: hid[dt]}
+        sup = {dt: _supported(h) for dt, h in hid.items()}
+        live = [dt for dt in hid if sup[dt]]
+        if "hidden" in res["fields"]:
+            pass
+        elif len(hid) == 1 or len(live) == 1:
+            dt = next(iter(hid)) if len(hid) == 1 else live[0]
+            how = "only one element size gives a whole hidden size" if len(hid) == 1 else f"only the {dt}-byte reading matches a catalog model with {L} layers ({', '.join(sup[dt][:3])})"
+            res["fields"]["hidden"] = _f(hid[dt], "derived", f"F = {F} B = tokens {best_t} x hidden x {dt} B; {how}")
+            res["fields"]["dtype_bytes"] = _f(dt, "derived", how)
+            hid = {dt: hid[dt]}
+        else:
+            alt = ", ".join(f"{h} with {dt}-byte activations" for dt, h in sorted(hid.items()))
+            res["fields"]["hidden"] = _f(None, "ambiguous", f"the trace fixes hidden x bytes per element = {F // best_t}: hidden is {alt}. " +
+                                          ("Both readings match catalog models, so the catalog cannot settle it." if len(live) == 2 else "No catalog model matches either reading, so the catalog cannot settle it.") +
+                                          " bf16 is the common choice, but it is not read from the file", values=[{"hidden": h, "dtype_bytes": dt} for dt, h in sorted(hid.items())])
     M = None
     if per:
         M = per[1]
@@ -400,7 +419,7 @@ def solve(tr, models=None):
         _solve_fsdp(tr, res)
     elif pairs >= 4:
         res["family"].append("tensor_parallel_sequence_parallel")
-        _solve_tpsp(tr, res)
+        _solve_tpsp(tr, res, models)
     elif _fsdp_ratio_pairs(ev):
         res["family"].append("fsdp2")
         res["notes"].append("recognised as FSDP from the all-gather / reduce-scatter size ratio alone (fewer than three equal all-gathers in a row)")

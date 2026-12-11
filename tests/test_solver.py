@@ -24,7 +24,19 @@ class T(unittest.TestCase):
         r = solver.solve(tpsp(L, tok * h * 2, tok, g, 6), models=[])
         self.assertEqual(r["layout"]["tp"]["value"], g)
         self.assertEqual(r["fields"]["layers"]["value"], L)
+        # with no catalog the element size cannot be settled: the field is ambiguous and lists both readings
+        self.assertEqual(r["fields"]["hidden"]["status"], "ambiguous")
+        self.assertEqual({v["hidden"] for v in r["fields"]["hidden"]["values"]}, {1024, 512})
+        # a catalog model that matches only the bf16 reading settles it
+        m = [{"name": "m", "kind": "dense", "layers": L, "hidden": h, "ffn": 4096, "heads": 8, "kv_heads": 8, "vocab": 1000}]
+        r = solver.solve(tpsp(L, tok * h * 2, tok, g, 6), models=m)
         self.assertEqual(r["fields"]["hidden"]["value"], h)
+        self.assertEqual(r["fields"]["dtype_bytes"]["value"], 2)
+        # fp32 activations: the same bytes with a catalog model at hidden 512 settle it the other way
+        m2 = [dict(m[0], hidden=512)]
+        r = solver.solve(tpsp(L, tok * h * 2, tok, g, 6), models=m2)
+        self.assertEqual(r["fields"]["hidden"]["value"], 512)
+        self.assertEqual(r["fields"]["dtype_bytes"]["value"], 4)
         self.assertEqual(r["layout"]["microbatches"]["value"], 6)
 
     def test_unrecognised(self):

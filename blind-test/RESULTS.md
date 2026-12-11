@@ -32,3 +32,19 @@ True model inside the consistent-candidate set: 14 of 16. Mean set size 3.1 of 6
 - Grouped FSDP units (several layers per unit) cannot be told from layers: the solver reports the unit count under a stated assumption and reports "ambiguous" when fewer than three equal units appear. On the local FSDP toy set, one grouped case still reads 3 layers for 6 (the stated assumption fails).
 - Vocab size is recovered only when the file carries the embedding shape or a gradient buffer. Neither is in these dry-run traces.
 - Not tested: a real `.et` file, pipeline-parallel traces, context/expert parallelism beyond the Mixtral reconstruction, other frameworks (DeepSpeed, NeMo), traces from real hardware.
+
+## Hidden size: the fp32 miss, fixed and re-tested on a second set (2026-12-11)
+
+**Change.** The trace fixes hidden size x bytes per element, not hidden size. The solver no longer assumes 2 bytes. It now (1) reads the hidden size from the embedding weight's shape when the file carries one (exact, and it fixes the element size), else (2) keeps the reading that matches a catalog model with the recovered layer count, else (3) reports hidden size as ambiguous and lists both readings. bf16 is the likelier reading, and the report says so, but it is not read from the file.
+
+**Test.** `blind-test/heldout2/`: 7 new Megatron dry-run cases (4 fp32, 3 bf16; two use a custom shape that is not in the catalog, one is Yi-34B, also not in the catalog), generated and committed with the baseline score before the change was written (commit order is the record). The author of the change chose the cases, so this tests the fix on fresh traces but is not a blind set.
+
+| Hidden size | Before the change | After |
+|---|---|---|
+| right | 3 | 4 |
+| wrong | 4 (all four fp32) | 0 |
+| not answered (ambiguous) | 0 | 3 (the three models absent from the catalog) |
+
+**The price.** Cases the old rule got right by luck on a model that is not in the catalog now come back ambiguous. On the first held-out set hidden size goes from 10 right / 1 wrong / 5 not answered to 9 / 0 / 7; on the dev set from 8 right to 7. Layers, tensor-parallel size and micro-batches are unchanged everywhere. The dry-run files carry no embedding shape, so only the real traces get the exact reading (all three real sets now read hidden size exactly).
+
+**This set is spent for tuning, and the first held-out set's truth is published.** `heldout/truth.sealed.json` and `heldout2/truth.sealed.json` are in the repository so the scores can be checked. Anyone who wants a blind test of a later solver needs fresh cases: `blind-test/generate/make_megatron.py` makes them.

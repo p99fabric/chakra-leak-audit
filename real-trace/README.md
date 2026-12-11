@@ -18,6 +18,8 @@ A truth file is a few lines you write yourself from the run's own metadata: `{"m
 
 Truth is each set's own `chakra_metadata.yaml`. For GPT-175B the yaml says global batch 128 at micro-batch 1 and data-parallel 1, while the trace repeats 32 times, so micro-batches were not scored there; the trace and yaml disagree and the runner reports what the file shows.
 
+After the hidden-size change (2026-12-11) all three read hidden size exactly, from the embedding weight's shape in the file.
+
 ## What this does and does not show
 
 - These three sets are the traces the grammar was first read from (Llama and Mixtral) or inspected before (GPT), so this is a check that the solver runs on real `.et` files and reaches the same answers, not a blind result. The blind result is the held-out dry-run set in `blind-test/RESULTS.md`.
