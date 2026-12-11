@@ -53,6 +53,7 @@ def main(argv=None):
     ap.add_argument("--truth")
     ap.add_argument("--tp", type=int)
     ap.add_argument("--max-ranks", type=int, default=4, help="ranks to cross-check for agreement (the first is solved)")
+    ap.add_argument("--exposure", action="store_true", help="also print the ledger of what the file gives away (reads operator names, durations, metadata)")
     ap.add_argument("--out", default=os.path.join(HERE, "out"))
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
@@ -91,6 +92,12 @@ def main(argv=None):
         names = [c["name"] for c in res["candidates"]]
         print("Candidates:", names)
         summary["candidates"] = names
+    if a.exposure:
+        from archaudit import exposure
+        scan = exposure.scan_file(files[0])
+        rows = exposure.build(res, scan)
+        print("\nWhat this file gives away\n" + exposure.render(rows))
+        summary["exposure"] = rows
     out = os.path.join(a.out, os.path.splitext(os.path.basename(files[0]))[0] + ".result.json")
     json.dump({"summary": summary, "result": res}, open(out, "w"), indent=1)
     print(f"\nderived result written to {out} (git-ignored)")

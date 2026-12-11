@@ -81,3 +81,15 @@ class Pipeline(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_exposure_ledger_lists_not_exposed_and_tiers():
+    from archaudit import exposure
+    res = {"fields": {"hidden": {"value": 8192, "status": "exact"}, "layers": {"value": 80}, "tokens_per_microbatch": {"value": 8192}},
+           "layout": {"tp": {"value": 8}, "microbatches": {"value": 4}, "recompute_layers": {"value": 0}}, "candidates": [], "family": ["dense"]}
+    rows = exposure.build(res)
+    by = {r["item"]: r for r in rows}
+    assert by["layers"]["value"] == 80 and by["layers"]["tier"] == "read"
+    assert by["retraining cadence"]["tier"] == "not exposed"
+    assert by["number of training steps / total run length"]["exposed"] == "no"
+    assert any("billion" in str(r["value"]) for r in rows)   # parameter range from hidden and layers

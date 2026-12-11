@@ -80,3 +80,14 @@ For teams that cannot share a model, the idea is to move the tool to the data: e
 Air-gapped means we never see your data. It does not hide anything from your own staff, and you still have to trust or verify the binary.
 
 More: https://weftinfra.com
+
+
+## What else a trace gives away (`--exposure`)
+
+`python -m archaudit trace.et --exposure` (and `real-trace/run_real.py --exposure`) prints a ledger beyond the architecture fields, each row tiered *read* / *derived* / *inferred* / *not exposed*, with how it was obtained:
+
+- from the collectives: family, layers, hidden size, tensor-parallel degree, tokens per micro-batch, micro-batches per step, recomputation, data-parallel degree, gradient-buffer size (a parameter count when present), a parameter-count range from hidden size and layers, the matching public architecture;
+- from the file's own records: capture time, training framework, optimizer, attention kernel and position-embedding names (operator and kernel names), GPU compute time and collective time;
+- inferred from durations: the achieved TFLOP/s per GPU (a hint at the GPU generation, weak) and the achieved collective bandwidth between tensor-parallel ranks (NVLink class vs. a couple of NICs).
+
+Rows that stay *not exposed* are listed on purpose: number of steps and retraining cadence (one trace has no step count), weights, data, loss, learning-rate schedule, feed-forward width and head counts unless a public model matches. Run on the three real sets, the ledger reads framework, optimizer and capture date as plainly as it reads the layer count; those results are not committed. The GPU-generation row uses an assumed 10-16 x hidden^2 parameters per layer and a datasheet peak, so treat it as a hint; it is skipped for mixture-of-experts files and for files without durations.
