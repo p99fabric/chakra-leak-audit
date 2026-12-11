@@ -32,3 +32,9 @@ Structure follows the owner's instruction: the repo is about finding model archi
 
 - Vocabulary is not recoverable from collectives (logits are never communicated). In the Llama analysis it came from the input shape of `aten::embedding` (shard 8,064), which the graph reader keeps. README now says so.
 - With tensor parallelism and sequence parallelism alone, collectives fix only layers, hidden size and tokens per micro-batch (plus dtype and group sizes). Feed-forward width, heads, grouped-query ratio and vocabulary need the data-parallel gradient buffer, op shapes or a catalog prior.
+
+
+## Status 2026-12-11
+- Solver built and scored: dev 11 cases, held-out 16 (frozen at e87584d, scored once; misses in blind-test/RESULTS.md), real-trace runner on three real sets (d909f49). Nothing pushed.
+- Open: fp32-vs-bf16 hidden size should be reported as ambiguous (post-hoc; needs a fresh held-out set to score); grouped FSDP units read as layers; vocab only with embedding shape; pipeline, DeepSpeed, NeMo variants untested; README title still "working title"; local dir is trace-leak-audit, repo is chakra-leak-audit.
+- Owner decisions still open: licence, whether/when to publish, Chakra WG heads-up.
