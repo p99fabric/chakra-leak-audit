@@ -1,0 +1,80 @@
+Chakra Trace Audit Internal Use License, version 1.0
+
+Copyright (c) 2026 the owner of the p99fabric/chakra-leak-audit repository ("Licensor")
+
+This is a source-available license. It is not an open-source license. Read it before you use
+the software.
+
+1. The software
+
+"The software" means the source code, scripts, data files and documentation in this repository,
+and any copy or modification of them.
+
+2. What you may do
+
+Licensor grants you a free, non-exclusive, non-transferable, worldwide license to use, copy and
+modify the software for your own internal purposes. Internal purposes include commercial ones:
+a company may run the software on its own traces, in its own infrastructure, to support its own
+business, and individuals may use it for their own work, research and study.
+
+"You" includes your employees, and contractors who use the software only on your behalf and under
+your control. A company's affiliates may use it for their own internal purposes too.
+
+3. What you may not do
+
+(a) Redistribute. You may not distribute, publish, sublicense, sell, rent, lend or otherwise make
+the software, or any copy or modified version of it, available to anyone else, whether for
+payment or free of charge. You may keep copies within your own organization.
+
+(b) Offer it as a service or inside one. You may not use the software to provide, or as a part
+of, a cloud, hosted, managed, software-as-a-service or similar offering that is made available to
+third parties, whether the software is visible to them or runs "under the hood". You may not
+embed the software or any part of it in a product or service you provide to others.
+
+(c) Remove notices. You may not remove or alter this license or any copyright or attribution
+notice in the software.
+
+4. What you produce is yours
+
+Reports, scrubbed trace files, analysis results and other output that you generate by running
+the software on your own data belong to you. You may share that output with anyone. This license
+does not restrict your own traces, and it does not require you to share anything.
+
+5. Viewing and forking on GitHub
+
+This repository is hosted on GitHub. GitHub's terms of service allow other users to view and fork
+public repositories on GitHub. Nothing in this license is intended to remove those rights as they
+apply on GitHub itself. They do not extend to copies made, hosted or distributed anywhere else.
+
+6. Third-party material
+
+Some files in this repository run or refer to third-party software (for example Megatron-core and
+torchtitan, which the blind-test launchers call but which are not included here). That software
+stays under its own license. The model dimensions in the catalog are published facts about public
+models, collected from public configuration files. This license does not change the terms of any
+third-party software or data.
+
+7. No warranty
+
+The software is provided "as is", without warranty of any kind, express or implied, including
+merchantability, fitness for a particular purpose and non-infringement. Results the software
+produces are estimates, not guarantees; each is labelled with how it was obtained and how it was
+checked, and you are responsible for deciding whether to rely on one.
+
+8. Limit of liability
+
+To the extent the law allows, Licensor is not liable for any damages arising from the software or
+its use, including indirect, incidental, special or consequential damages and loss of data or
+profits, even if told of the possibility.
+
+9. Ending
+
+This license ends automatically if you break it. When it ends, you must stop using the software
+and delete your copies. If you stop breaking it, Licensor may restore your license, but only in
+writing.
+
+10. Other licenses
+
+If you want to do something this license does not allow, such as redistribute the software or use
+it inside a hosted or software-as-a-service offering, contact Licensor to ask for a separate
+commercial license. Without one, you may not.
