@@ -1,5 +1,7 @@
 # What a Chakra trace gives away about your model, and how to share one more safely
 
+> **Can't send your trace to a hosted simulator?** [weft](https://weftinfra.com) runs air-gapped, inside your own network, so your traces, configs and results never leave it, fabric simulation included. From the authors of this repo; the audit and scrubber below are standalone (see section 5).
+
 A Chakra execution trace records one training run: what each GPU computed, which collectives it joined, how large the messages were, and in what order. Teams share these traces so that network and system simulators (ASTRA-sim and similar) can study their jobs. This repo shows that **a trace is not anonymous**: from one rank's file you can read back the model's depth, width, parallel layout and often much more, with no weights, data or source code. It also gives you a **scrubber** that removes most of that while leaving the trace usable by a simulator.
 
 ## Who this is for
