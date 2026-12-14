@@ -55,7 +55,7 @@ the attention backend swapped for a CPU one); the run ends after forward/backwar
 Issued: one 8-byte broadcast and a small initial all-gather, per-layer all-gathers (bf16 shard) in forward and backward with prefetch, per-layer reduce-scatters (fp32), embedding and `[norm, lm_head]` groups sharded separately,
 and a final 4-byte all-reduce (metrics). Not issued: no tensor/pipeline/context parallel traffic, no activation traffic, one step = one micro-batch, no durations. Model dimensions in the truth are read from torchtitan's
 config objects by `titan_dims.py`.
-The three dev cases are converted from recordings made earlier with the same launcher and recipe (a separate repository `scripts/fsdp_mock/data/titan_*.json`, torch 2.15.0); `python3 make_titan.py dev --verify` re-runs them and checks equality
+The three dev cases are converted from recordings made earlier with the same launcher and recipe (the author's earlier recordings, `titan_*.json`, torch 2.15.0); `python3 make_titan.py dev --verify` re-runs them and checks equality
 (the debug model was re-run during this work and was identical, 26 events).
 
 ## Runtimes (this machine; first run, one process per case)

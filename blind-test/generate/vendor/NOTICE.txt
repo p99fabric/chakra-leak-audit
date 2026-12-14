@@ -1,5 +1,5 @@
 Vendored, unmodified copies (byte-identical at copy time, 2026-12-11) of recording
-launchers that live in a separate local repository (a separate repository, commit 44e98bb):
+launchers that were written in the author's separate working repository:
 
   megatron/dry_run.py      <- scripts/megatron_mock/dry_run.py
   megatron/megatron_dry.py <- scripts/megatron_mock/megatron_dry.py  (import helper that dry_run.py needs)
