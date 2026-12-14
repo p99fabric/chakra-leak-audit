@@ -1,12 +1,35 @@
-# Finding a model's architecture from a Chakra trace (working title)
+# What a Chakra trace gives away about your model, and how to share one more safely
 
-DRAFT. Not published. Names, license and wording are open (see `DRAFT_NOTES.md`).
+A Chakra execution trace records one training run: what each GPU computed, which collectives it joined, how large the messages were, and in what order. Teams share these traces so that network and system simulators (ASTRA-sim and similar) can study their jobs. This repo shows that **a trace is not anonymous**: from one rank's file you can read back the model's depth, width, parallel layout and often much more, with no weights, data or source code. It also gives you a **scrubber** that removes most of that while leaving the trace usable by a simulator.
 
-A Chakra execution trace records one training run: what each GPU computed, which collectives it joined, how large the messages were, and in what order. This repo shows how to work backwards from that record to the model that produced it, and how well that works.
+## Who this is for
 
-Parts are marked `built`, `prototype` or `planned`. Anything marked `planned` does not exist yet.
+| If you are... | Use this for |
+|---|---|
+| **Sharing a trace** (with a vendor, a cloud, a research group, a public dataset) | Run the audit on your own file to see what it reveals, then the scrub profile to remove most of it. Section "A scrub profile" |
+| **Receiving or collecting traces** (a benchmark, a working group, a customer) | Know what the files you hold disclose, and what a contributor would want removed before upload |
+| **Building or using a simulator** | See which fields a simulator actually needs (the scrub keeps only those) and which it does not |
+| **Curious how much a trace says** | Sections 1 to 3: how the model is recovered, with a blind test and real-file checks |
 
-A scrub profile that removes most of what this reads out is described at the end (`python3 -m archaudit.scrubcli`).
+## Quick start
+
+```
+git clone https://github.com/p99fabric/chakra-leak-audit && cd chakra-leak-audit
+
+python3 -m archaudit trace.et --exposure          # what this file reveals (architecture, framework, optimizer, GPU class, ...)
+python3 -m archaudit.scrubcli trace.et scrubbed.et --markdown report.md   # keep only what a simulator reads, show before/after
+python3 experiments/scrub_demo.py                 # a synthetic example, no real trace needed
+```
+
+`--tp N` supplies the tensor-parallel size when a file has no process-group table. Add `--json` for machine-readable output. Traces stay on your machine: nothing is uploaded.
+
+## The short answer
+
+- **Exposed by a normal trace:** layer count, hidden size, tensor/pipeline/data/expert parallel layout, tokens per micro-batch, micro-batches per step, and, from operator shapes, attention heads, key/value heads, feed-forward width, activation, vocabulary, parameter count, GPU architecture, framework, optimizer, capture time, and training throughput.
+- **Not exposed:** weights, training data, loss-term weights, and the step count (except early in a run with a torch-native optimizer; see the hyperparameter table).
+- **After the scrub:** most operator-level items are gone. Layer count, tensor-parallel layout, tokens per micro-batch and micro-batch count remain, because a simulator needs the collectives that carry them. The scrub does not make a model anonymous, and section "What a scrub cannot remove" says why.
+
+Parts are marked `built`, `prototype` or `planned`. Anything marked `planned` does not exist yet. Disclosure: the authors of this repo also develop [weft](https://weftinfra.com) (section 4); nothing in the audit or the scrubber depends on it.
 
 ## 1. Why it works
 
@@ -25,7 +48,7 @@ A transformer with hidden size `h`, `L` layers, sequence length `s` and micro-ba
 | 7. Expert structure | All-to-all sizes = tokens x hidden x top-k / expert-parallel degree | Top-k and expert-parallel degree; the number of experts is only partly constrained |
 | 8. Kernel names and durations | Kernel names such as fused attention or GEMM variants; time per kernel | Attention type, precision, and the feed-forward and attention split as constraints |
 
-Worked example, by hand, on the public Llama-3 70B model from a 16-rank trace (tensor parallel 16, sequence parallel): `prototype`
+Worked example, by hand, on a 16-rank trace labelled Llama-3 70B (tensor parallel 16, sequence parallel; see the operator-shapes section for how it differs from the published model): `prototype`
 
 | Recovered | From | Value |
 |---|---|---|
@@ -57,31 +80,24 @@ The prior is a catalog of public models (63 distinct architectures, seeded from 
 
 Limits that apply: results depend on the framework and layout that produced the trace (an FSDP trace and a Megatron trace of the same model look different); fused or custom kernels can hide structure; a trace with its collectives stripped of sizes carries much less. The Llama example above is one layout of one framework.
 
-## 4. weft
+## 4. If you want to simulate the trace you just scrubbed: weft
 
-weft is a tool for predicting how a training or serving job will run before you run it: which parallel layout, how much memory, how long a step takes, and how the network behaves under the traffic. It has two parts, and every number it prints carries an evidence tier (read, formula, modeled, fitted, assumed, unvalidated):
+A scrubbed trace is meant to be fed to a simulator. [weft](https://weftinfra.com) is the tool from the authors of this repo for predicting how a training job will run before you run it: which parallel layout, how much memory, how long a step takes, and how the network behaves under the traffic. Every number it prints carries an evidence tier (read, formula, modeled, fitted, assumed, unvalidated). It has two parts:
 
-- a **prediction model**, a closed-form capacity and layout model that runs on your machine (`built`);
-- a **fabric simulator**, a network simulator checked against ns-3 packet-level runs (`built`; it runs in our cloud today).
+- a **prediction model**, a closed-form capacity and layout model that runs on your machine; it reads traces and needs no network connection once installed;
+- a **fabric simulator**, a packet-level-validated network simulator for your topology, oversubscription, routing and placement. It was checked against ns-3 packet-level runs up to 512 NICs; larger jobs run but are modeled, not validated.
 
-Disclosure: the authors of this repo also develop weft.
+Per weftinfra.com, the trace reader, the prediction model and model capture are free to use with an account, and the fabric simulator is a paid tier that is turned on per account (the site lists a free allowance of 3 fabric checks a month, up to 512 GPUs).
 
-## 5. Air-gapped weft
+## 5. Air-gapped fabric simulation
 
-For teams that cannot share a model, the idea is to move the tool to the data: everything model-specific runs inside your perimeter, with no telemetry and an offline licence, so nothing about the model leaves your machines.
+A trace you cannot share is a trace you cannot send to a hosted simulator. The point of an air-gapped setup is to move the tool to the data: everything runs inside your network, so the trace, your config and the results never leave it. That includes the scrub in this repo, which already runs locally.
 
-| Piece | Status |
-|---|---|
-| Prediction model and calibration run locally | `built` |
-| Fabric simulator | runs in our cloud today |
-| Local backend for the fabric simulator on your own cluster | `planned` |
-| Offline licence (signed file, no network check) | `planned` |
-| Proof of no network use | `planned` |
-| Report of what a file reveals about the model (uses the method in section 2) | `planned` |
+weftinfra.com states that weft can run air-gapped, with the trace reader and prediction model working with no network connection, and that network (fabric) simulation can also run inside your site so nothing goes to their servers. It does not publish the install steps or price for the air-gapped option; ask them at [weftinfra.com](https://weftinfra.com) (the "air-gapped" section) for current availability and terms. This repo contains none of weft's code.
 
-Air-gapped means we never see your data. It does not hide anything from your own staff, and you still have to trust or verify the binary.
+Air-gapped means the vendor never sees your data. It does not hide anything from your own staff, and you still have to trust or verify the binary.
 
-More: https://weftinfra.com
+If your goal is only to share a trace safely, you do not need weft: the scrub in this repo is standalone.
 
 
 ## What else a trace gives away (`--exposure`)
@@ -111,7 +127,7 @@ The collectives fix a model's hidden size, layer count and parallel layout. The 
 | GPU architecture (kernel names) | Hopper | not recorded | Hopper |
 | compute rate from exact FLOPs / GPU busy time | 573-609 TFLOP/s (58-62% of H100 peak) | no durations | 559-579 TFLOP/s (57-59%) |
 
-Checks: the Mixtral parameter count lands on the published 141 B total and 39 B active, and its non-expert parameters computed from the shapes (5.332 B) match the size of the file's own gradient buffer (5.343 B) to 0.2%; the GPT-175B and Mixtral rows agree with the catalog models the collectives matched. **The Llama3-70B-named file does not match the public Llama 3 70B**: its fused QKV weight has (64 + 2 x 64) x 128 rows, so it is multi-head attention with 64 key/value heads (about 80 B parameters), where the published model has 8. A name match from collectives alone calls it Llama 3 70B; the shapes say it is not. The tokenizer family is a hint (padding to a multiple of 128 x tp is a Megatron convention, other tokenizers share vocabulary sizes). Learned from this: stripping or rounding message sizes does nothing against the shapes, which are in separate fields.
+Checks: the Mixtral parameter count lands on the published 141 B total and 39 B active, and its non-expert parameters computed from the shapes (5.332 B) match the size of the file's own gradient buffer (5.343 B) to 0.2%; the GPT-175B and Mixtral rows agree with the catalog models the collectives matched. **The set labelled Llama3-70B differs from the published Llama 3 70B in its attention layout**: its fused QKV weight has (64 + 2 x 64) x 128 rows, so it is multi-head attention with 64 key/value heads (about 80 B parameters), where the published model has 8. We do not know how that run was configured; it may be a variant or a loosely named run, and we make no claim about the label. The point is the method: a name match from collectives alone would call it Llama 3 70B, and the shapes show otherwise. The tokenizer family is a hint (padding to a multiple of 128 x tp is a Megatron convention, other tokenizers share vocabulary sizes). Learned from this: stripping or rounding message sizes does nothing against the shapes, which are in separate fields.
 
 
 ### Topology, time and the buffer check (same ledger)
